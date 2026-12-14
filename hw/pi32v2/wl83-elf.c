@@ -29,6 +29,7 @@
 #define WL83_SFCTZ_READY BIT(30)
 #define WL83_SFCTZ_NDEC_SADR 0x00fe0210
 #define WL83_SFCTZ_NDEC_EADR 0x00fe0214
+#define WL83_WLA_CON0 0x00fe0900
 #define WL83_RAND64_BASE 0x00fc4800
 #define WL83_PMU_BASE 0x00ffe0c0
 #define WL83_PMU_RELEASE BIT(0)
@@ -63,6 +64,7 @@ struct WL83ELFMachineState {
     WL83HandoffRegister sfctz_con;
     WL83HandoffRegister sfctz_ndec_sadr;
     WL83HandoffRegister sfctz_ndec_eadr;
+    WL83HandoffRegister wla_con0;
     WL83HandoffRegister nsc_ns[2];
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
@@ -410,6 +412,7 @@ static void wl83_elf_init(MachineState *machine)
                       WL83_SFCTZ_NDEC_SADR);
     wl83_handoff_init(&s->sfctz_ndec_eadr, "wl83-sfctz.ndec-eadr",
                       WL83_SFCTZ_NDEC_EADR);
+    wl83_handoff_init(&s->wla_con0, "wl83-wl-rfd.wla-con0", WL83_WLA_CON0);
     wl83_handoff_init(&s->nsc_ns[0], "wl83-cpu0.nsc-ns", WL83_NSC_NS);
     if (s->secondary) {
         wl83_handoff_init(&s->nsc_ns[1], "wl83-cpu1.nsc-ns",
