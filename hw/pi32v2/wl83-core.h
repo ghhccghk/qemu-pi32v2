@@ -1,0 +1,7 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef WL83_CORE_H
+#define WL83_CORE_H
+
+void wl83_core_init(CPUState *cpu);
+
+#endif

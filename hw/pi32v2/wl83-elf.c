@@ -1,0 +1,483 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/error-report.h"
+#include "qemu/guest-random.h"
+#include "qemu/log.h"
+#include "elf.h"
+#include "qapi/error.h"
+#include "cpu.h"
+#include "hw/core/boards.h"
+#include "hw/core/loader.h"
+#include "system/address-spaces.h"
+#include "system/reset.h"
+#include "wl83-core.h"
+#include "wl83-clock.h"
+#include "wl83-crc.h"
+#include "wl83-dcp.h"
+#include "wl83-gpio.h"
+#include "wl83-p33.h"
+#include "wl83-spitz.h"
+#include "wl83-uart.h"
+
+#define WL83_ELF_EMACHINE 0x00f1
+#define WL83_VIDEO_DMA_BASE 0x07f80000
+#define WL83_ROM_API_BASE 0x000f9000
+#define WL83_ROM_API_SIZE 0x1000
+#define WL83_SDTAP_CON 0x00ff0100
+#define WL83_SFCTZ_CON 0x00fe0200
+#define WL83_SFCTZ_READY BIT(30)
+#define WL83_SFCTZ_NDEC_SADR 0x00fe0210
+#define WL83_SFCTZ_NDEC_EADR 0x00fe0214
+#define WL83_RAND64_BASE 0x00fc4800
+#define WL83_PMU_BASE 0x00ffe0c0
+#define WL83_PMU_RELEASE BIT(0)
+#define WL83_PMU_HOLD_EXIT (BIT(2) | BIT(3))
+#define WL83_NSC_NS 0x00ffe0e8
+#define WL83_CORE_STRIDE 0x800
+#define WL83_CPU1_BOOT_VECTOR 0x0011fff8
+
+#define TYPE_WL83_ELF_MACHINE MACHINE_TYPE_NAME("wl83-elf")
+OBJECT_DECLARE_SIMPLE_TYPE(WL83ELFMachineState, WL83_ELF_MACHINE)
+
+typedef struct WL83HandoffRegister {
+    MemoryRegion iomem;
+    uint32_t value;
+    uint32_t enable_status;
+    bool initialized;
+} WL83HandoffRegister;
+
+typedef struct WL83CorePMU {
+    MemoryRegion iomem;
+    CPUState *cpu;
+    uint32_t regs[2];
+    bool secondary;
+} WL83CorePMU;
+
+struct WL83ELFMachineState {
+    MachineState parent_obj;
+    WL83MCLRState mclr;
+    WL83HandoffRegister sdtap_con;
+    WL83HandoffRegister sfctz_con;
+    WL83HandoffRegister sfctz_ndec_sadr;
+    WL83HandoffRegister sfctz_ndec_eadr;
+    WL83HandoffRegister nsc_ns[2];
+    MemoryRegion rand64;
+    WL83CorePMU pmu[2];
+    CPUState *secondary;
+    int lock_owner;
+};
+
+static void wl83_cpu1_start(CPUState *cpu, run_on_cpu_data data)
+{
+    cpu_reset(cpu);
+    cpu_set_pc(cpu, data.host_ulong);
+    cpu->halted = false;
+}
+
+static void wl83_pmu_wake(CPUState *cpu, run_on_cpu_data data)
+{
+    cpu->halted = false;
+}
+
+static uint64_t wl83_pmu_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83CorePMU *pmu = opaque;
+
+    return pmu->regs[addr / sizeof(uint32_t)];
+}
+
+static MemTxResult wl83_pmu_write(void *opaque, hwaddr addr, uint64_t value,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    WL83CorePMU *pmu = opaque;
+
+    if (!addr && pmu->secondary &&
+        (value & WL83_PMU_RELEASE) && !(pmu->regs[0] & WL83_PMU_RELEASE)) {
+        MemTxResult result;
+        uint32_t entry;
+
+        if (!pmu->cpu) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "wl83-elf: CPU1 release requires -smp 2\n");
+            return MEMTX_ERROR;
+        }
+        entry = address_space_ldl_le(pmu->cpu->as, WL83_CPU1_BOOT_VECTOR,
+                                     attrs, &result);
+        if (result != MEMTX_OK || !entry || (entry & 1)) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "wl83-elf: invalid CPU1 entry %#x\n", entry);
+            return MEMTX_ERROR;
+        }
+        async_run_on_cpu(pmu->cpu, wl83_cpu1_start,
+                         RUN_ON_CPU_HOST_ULONG(entry));
+    } else if (!addr && pmu->cpu && current_cpu != pmu->cpu &&
+               (value & WL83_PMU_HOLD_EXIT) == WL83_PMU_HOLD_EXIT &&
+               (!pmu->secondary || (value & WL83_PMU_RELEASE))) {
+        /* The SDK's dsp_corex_exit_hold resumes its peer from IDLE. */
+        async_run_on_cpu(pmu->cpu, wl83_pmu_wake, RUN_ON_CPU_NULL);
+    }
+    pmu->regs[addr / sizeof(uint32_t)] = value;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_pmu_ops = {
+    .read = wl83_pmu_read,
+    .write_with_attrs = wl83_pmu_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static uint64_t wl83_rand64_read(void *opaque, hwaddr addr, unsigned size)
+{
+    uint32_t sample;
+
+    /* The SDK defines two read-only words; hardware latching is unknown. */
+    qemu_guest_getrandom_nofail(&sample, sizeof(sample));
+    return sample;
+}
+
+static const MemoryRegionOps wl83_rand64_ops = {
+    .read = wl83_rand64_read,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+enum {
+    WL83_RAM0,
+    WL83_VIDEO,
+    WL83_CODE,
+    WL83_DLOG,
+};
+
+static const struct WL83ELFRegion {
+    const char *name;
+    uint32_t base, size;
+    bool readonly, executable;
+} wl83_elf_regions[] = {
+    /* Include the ELF header prefix in a page-aligned RAM mapping. */
+    [WL83_RAM0] = { "wl83-elf.ram0",  0x000ff000, 0x0021000, false, true },
+    [WL83_VIDEO] = { "wl83-elf.video", 0x07f00000, 0x0020000, false, false },
+    [WL83_CODE] = { "wl83-elf.code",  0x08000000, 0x0101000, true, true },
+    [WL83_DLOG] = { "wl83-elf.dlog",  0x20000000, 0x0100000, true, false },
+};
+
+typedef struct WL83ELFBoot {
+    CPUState *cpu;
+    uint64_t entry;
+    WL83ELFMachineState *machine;
+} WL83ELFBoot;
+
+static bool wl83_elf_check(const char *path, Error **errp)
+{
+    g_autoptr(GError) map_error = NULL;
+    g_autoptr(GMappedFile) file = g_mapped_file_new(path, false, &map_error);
+    Elf32_Ehdr eh;
+    const char *bytes;
+    size_t length;
+    uint32_t phoff, entry;
+    unsigned phnum;
+    bool valid_entry = false;
+
+    if (!file) {
+        error_setg(errp, "%s", map_error->message);
+        return false;
+    }
+    length = g_mapped_file_get_length(file);
+    bytes = g_mapped_file_get_contents(file);
+    if (length < sizeof(eh)) {
+        goto invalid;
+    }
+    memcpy(&eh, bytes, sizeof(eh));
+    phoff = ldl_le_p(&eh.e_phoff);
+    phnum = lduw_le_p(&eh.e_phnum);
+    entry = ldl_le_p(&eh.e_entry);
+    if (memcmp(eh.e_ident, ELFMAG, SELFMAG) ||
+        eh.e_ident[EI_CLASS] != ELFCLASS32 ||
+        eh.e_ident[EI_DATA] != ELFDATA2LSB ||
+        lduw_le_p(&eh.e_type) != ET_EXEC ||
+        lduw_le_p(&eh.e_machine) != WL83_ELF_EMACHINE ||
+        lduw_le_p(&eh.e_phentsize) != sizeof(Elf32_Phdr) ||
+        (entry & 1) || phoff < sizeof(eh) || phoff > length ||
+        phnum > (length - phoff) / sizeof(Elf32_Phdr)) {
+        goto invalid;
+    }
+    for (unsigned i = 0; i < phnum; i++) {
+        Elf32_Phdr ph;
+        uint32_t offset, addr, filesz, memsz, flags;
+        const struct WL83ELFRegion *region = NULL;
+
+        memcpy(&ph, bytes + phoff + i * sizeof(ph), sizeof(ph));
+        if (ldl_le_p(&ph.p_type) != PT_LOAD) {
+            continue;
+        }
+        offset = ldl_le_p(&ph.p_offset);
+        addr = ldl_le_p(&ph.p_paddr);
+        filesz = ldl_le_p(&ph.p_filesz);
+        memsz = ldl_le_p(&ph.p_memsz);
+        flags = ldl_le_p(&ph.p_flags);
+        if (addr != ldl_le_p(&ph.p_vaddr) || filesz > memsz ||
+            offset > length || filesz > length - offset) {
+            goto invalid;
+        }
+        if (!memsz) {
+            continue;
+        }
+        for (unsigned j = 0; j < ARRAY_SIZE(wl83_elf_regions); j++) {
+            const struct WL83ELFRegion *candidate = &wl83_elf_regions[j];
+
+            if (addr >= candidate->base &&
+                (uint64_t)addr + memsz <= candidate->base + candidate->size) {
+                region = candidate;
+                break;
+            }
+        }
+        if (!region || (region->readonly && (flags & PF_W)) ||
+            (!region->executable && (flags & PF_X))) {
+            error_setg(errp, "PT_LOAD %u at %#x (size %#x) is outside the "
+                       "WL83 ELF memory map or has incompatible permissions",
+                       i, addr, memsz);
+            return false;
+        }
+        valid_entry |= (flags & PF_X) && entry >= addr && entry - addr < filesz;
+    }
+    if (valid_entry) {
+        return true;
+    }
+invalid:
+    error_setg(errp, "%s is not a supported WL83 ELF executable", path);
+    return false;
+}
+
+static void wl83_elf_reset(void *opaque)
+{
+    WL83ELFBoot *boot = opaque;
+
+    cpu_reset(boot->cpu);
+    cpu_set_pc(boot->cpu, boot->entry);
+    boot->machine->lock_owner = 0;
+    for (size_t i = 0; i < ARRAY_SIZE(boot->machine->pmu); i++) {
+        memset(boot->machine->pmu[i].regs, 0, sizeof(boot->machine->pmu[i].regs));
+    }
+    if (boot->machine->secondary) {
+        cpu_reset(boot->machine->secondary);
+    }
+}
+
+static MemTxResult wl83_handoff_read(void *opaque, hwaddr addr, uint64_t *value,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    WL83HandoffRegister *reg = opaque;
+
+    if (!reg->initialized) {
+        qemu_log_mask(LOG_UNIMP, "%s: supply the ELF handoff register value\n",
+                      memory_region_name(&reg->iomem));
+        return MEMTX_ERROR;
+    }
+    *value = reg->value | ((reg->value & 1) ? reg->enable_status : 0);
+    return MEMTX_OK;
+}
+
+static void wl83_handoff_write(void *opaque, hwaddr addr, uint64_t value,
+                               unsigned size)
+{
+    WL83HandoffRegister *reg = opaque;
+
+    reg->value = value & ~reg->enable_status;
+    reg->initialized = true;
+}
+
+static const MemoryRegionOps wl83_handoff_ops = {
+    .read_with_attrs = wl83_handoff_read,
+    .write = wl83_handoff_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_handoff_reset(void *opaque)
+{
+    WL83HandoffRegister *reg = opaque;
+
+    reg->initialized = false;
+}
+
+static void wl83_handoff_init(WL83HandoffRegister *reg, const char *name,
+                              hwaddr address)
+{
+    memory_region_init_io(&reg->iomem, NULL, &wl83_handoff_ops, reg, name, 4);
+    memory_region_add_subregion(get_system_memory(), address, &reg->iomem);
+    qemu_register_reset(wl83_handoff_reset, reg);
+}
+
+static void wl83_elf_init(MachineState *machine)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(machine);
+    const char *path = machine->kernel_filename;
+    WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
+    ssize_t size;
+
+    if (!path) {
+        error_report("wl83-elf requires -kernel with a WL83 ELF executable");
+        exit(EXIT_FAILURE);
+    }
+    if (!wl83_elf_check(path, &error_fatal)) {
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(wl83_elf_regions); i++) {
+        const struct WL83ELFRegion *region = &wl83_elf_regions[i];
+        MemoryRegion *memory = g_new0(MemoryRegion, 1);
+
+        if (region->readonly) {
+            memory_region_init_rom(memory, NULL, region->name, region->size,
+                                   &error_fatal);
+        } else {
+            memory_region_init_ram(memory, NULL, region->name, region->size,
+                                   &error_fatal);
+        }
+        memory_region_add_subregion(get_system_memory(), region->base, memory);
+        if (i == WL83_VIDEO) {
+            MemoryRegion *dma = g_new0(MemoryRegion, 1);
+
+            /* SDK startup adds 0x80000 to both Video RAM destinations. */
+            memory_region_init_alias(dma, NULL, "wl83-elf.video-dma", memory,
+                                     0, region->size);
+            memory_region_add_subregion(get_system_memory(), WL83_VIDEO_DMA_BASE,
+                                        dma);
+        }
+    }
+    size = load_elf(path, NULL, NULL, NULL, &boot->entry, NULL, NULL, NULL,
+                    ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
+    if (size <= 0) {
+        error_report("Cannot load %s: %s", path, load_elf_strerror(size));
+        exit(EXIT_FAILURE);
+    }
+    if (machine->firmware) {
+        MemoryRegion *rom = g_new0(MemoryRegion, 1);
+
+        memory_region_init_rom(rom, NULL, "wl83-elf.rom-api",
+                               WL83_ROM_API_SIZE, &error_fatal);
+        memory_region_add_subregion(get_system_memory(), WL83_ROM_API_BASE,
+                                    rom);
+        if (load_image_targphys(machine->firmware, WL83_ROM_API_BASE,
+                               WL83_ROM_API_SIZE, &error_fatal) <= 0) {
+            error_report("Empty WL83 ROM API image");
+            exit(EXIT_FAILURE);
+        }
+    }
+    boot->cpu = cpu_create(machine->cpu_type);
+    boot->machine = s;
+    if (machine->smp.cpus > 1) {
+        s->secondary = cpu_create(machine->cpu_type);
+        s->secondary->start_powered_off = true;
+        PI32V2_CPU(boot->cpu)->lock_owner = &s->lock_owner;
+        PI32V2_CPU(s->secondary)->lock_owner = &s->lock_owner;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(s->pmu); i++) {
+        WL83CorePMU *pmu = &s->pmu[i];
+
+        pmu->secondary = i != 0;
+        pmu->cpu = i ? s->secondary : boot->cpu;
+        memory_region_init_io(&pmu->iomem, OBJECT(s), &wl83_pmu_ops, pmu,
+                              i ? "wl83-cpu1-pmu" : "wl83-cpu0-pmu",
+                              sizeof(pmu->regs));
+        memory_region_add_subregion(get_system_memory(),
+                                    WL83_PMU_BASE + i * WL83_CORE_STRIDE,
+                                    &pmu->iomem);
+    }
+    wl83_dcp_init(wl83_elf_regions[WL83_RAM0].base,
+                  wl83_elf_regions[WL83_RAM0].size,
+                  wl83_elf_regions[WL83_CODE].base,
+                  wl83_elf_regions[WL83_CODE].size,
+                  WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size);
+    wl83_crc_init();
+    wl83_p33_init(s->mclr);
+    wl83_clock_init();
+    memory_region_init_io(&s->rand64, OBJECT(s), &wl83_rand64_ops, s,
+                          "wl83-rand64", 8);
+    memory_region_add_subregion(get_system_memory(), WL83_RAND64_BASE,
+                               &s->rand64);
+    wl83_handoff_init(&s->sdtap_con, "wl83-sdtap.con", WL83_SDTAP_CON);
+    /* The ELF mapping is ready as soon as the guest restores SFC enable. */
+    s->sfctz_con.enable_status = WL83_SFCTZ_READY;
+    wl83_handoff_init(&s->sfctz_con, "wl83-sfctz.con", WL83_SFCTZ_CON);
+    /* Direct boot maps decoded XIP data. Retain the SDK's no-decode window. */
+    wl83_handoff_init(&s->sfctz_ndec_sadr, "wl83-sfctz.ndec-sadr",
+                      WL83_SFCTZ_NDEC_SADR);
+    wl83_handoff_init(&s->sfctz_ndec_eadr, "wl83-sfctz.ndec-eadr",
+                      WL83_SFCTZ_NDEC_EADR);
+    wl83_handoff_init(&s->nsc_ns[0], "wl83-cpu0.nsc-ns", WL83_NSC_NS);
+    if (s->secondary) {
+        wl83_handoff_init(&s->nsc_ns[1], "wl83-cpu1.nsc-ns",
+                          WL83_NSC_NS + WL83_CORE_STRIDE);
+    }
+    wl83_core_init(boot->cpu);
+    if (s->secondary) {
+        wl83_core_init(s->secondary);
+    }
+    wl83_gpio_init(wl83_spitz_init());
+    wl83_uart_init();
+    qemu_register_reset(wl83_elf_reset, boot);
+}
+
+static char *wl83_elf_get_mclr(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    switch (s->mclr) {
+    case WL83_MCLR_OFF:
+        return g_strdup("off");
+    case WL83_MCLR_ON:
+        return g_strdup("on");
+    case WL83_MCLR_UNSET:
+        return g_strdup("unset");
+    }
+    g_assert_not_reached();
+}
+
+static void wl83_elf_set_mclr(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (g_str_equal(value, "off")) {
+        s->mclr = WL83_MCLR_OFF;
+    } else if (g_str_equal(value, "on")) {
+        s->mclr = WL83_MCLR_ON;
+    } else if (g_str_equal(value, "unset")) {
+        s->mclr = WL83_MCLR_UNSET;
+    } else {
+        error_setg(errp, "mclr must be on, off or unset");
+    }
+}
+
+static void wl83_elf_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "WL83 SDK ELF direct-boot debug machine";
+    mc->init = wl83_elf_init;
+    mc->default_cpu_type = TYPE_PI32V2_R3_CPU;
+    mc->max_cpus = 2;
+    mc->no_floppy = true;
+    mc->no_cdrom = true;
+    mc->no_parallel = true;
+    object_class_property_add_str(oc, "mclr", wl83_elf_get_mclr,
+                                  wl83_elf_set_mclr);
+    object_class_property_set_description(oc, "mclr",
+        "Initial P33 MCLR state for ELF direct boot (on, off or unset)");
+}
+
+static const TypeInfo wl83_elf_machine_type = {
+    .name = TYPE_WL83_ELF_MACHINE,
+    .parent = TYPE_MACHINE,
+    .instance_size = sizeof(WL83ELFMachineState),
+    .class_init = wl83_elf_class_init,
+};
+
+static void wl83_elf_register_types(void)
+{
+    type_register_static(&wl83_elf_machine_type);
+}
+
+type_init(wl83_elf_register_types)

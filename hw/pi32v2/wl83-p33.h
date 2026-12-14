@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef HW_PI32V2_WL83_P33_H
+#define HW_PI32V2_WL83_P33_H
+
+typedef enum WL83MCLRState {
+    WL83_MCLR_UNSET,
+    WL83_MCLR_OFF,
+    WL83_MCLR_ON,
+} WL83MCLRState;
+
+void wl83_p33_init(WL83MCLRState mclr);
+
+#endif

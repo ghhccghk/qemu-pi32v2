@@ -1,0 +1,358 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "qemu/osdep.h"
+#include "qemu/bitops.h"
+#include "qemu/log.h"
+#include "system/address-spaces.h"
+#include "system/memory.h"
+#include "system/reset.h"
+#include "wl83-p33.h"
+
+enum {
+    P33_BASE = 0x00fc0100,
+    P33_PMU_CONTROL = 0,
+    P33_CON = 4,
+    P33_DAT = 8,
+    P33_CS = BIT(0),
+    P33_START = BIT(2),
+    P33_ALT_BANK = BIT(8),
+    P33_OR = 0x20,
+    P33_AND = 0x40,
+    P33_READ = 0x80,
+    P33_ANA_FLOW0 = 0x00,
+    P33_IOV_CON0 = 0x06,
+    P33_DCV_CON0 = 0x08,
+    P33_DCD_CON0 = 0x09,
+    P33_DCD_CON1 = 0x0a,
+    P33_DVD_CON0 = 0x0b,
+    P33_VLVD_CON = 0x10,
+    P33_RST_SRC = 0x12,
+    P33_LRC_CON0 = 0x13,
+    P33_LRC_CON1 = 0x14,
+    P33_RST_CON0 = 0x15,
+    P33_VLD_KEEP = 0x17,
+    P33_WDT_CON = 0x18,
+    P33_AVD18_CON0 = 0x1a,
+    P33_AVD28_CON0 = 0x1b,
+    P33_PMU_CON0 = 0x30,
+    P33_PMU_CON4 = 0x34,
+    P33_LP_PRP0 = 0x36,
+    P33_LP_PRP1 = 0x37,
+    P33_RST_FLAG = 0x3c,
+    P33_LP_TMR0_CON = 0x58,
+    P33_WVDD_AUTO0 = 0x6c,
+    P33_WVDD_AUTO1 = 0x6d,
+    P33_PINR_CON = 0x90,
+    P33_PINR_SAFE = 0x91,
+    P33_PCNT_CON = 0x92,
+    P33_PR_PWR = 0xa0,
+    P33_PR_PWR_MCLR = BIT(3),
+    P33_CLK_CON0 = 0xa6,
+    P33_PORT_SEL0 = 0xc0,
+    P33_PORT_SEL11 = 0xcb,
+    P33_WKUP_FLT_EN0 = 0xe0,
+    P33_WKUP_P_IE0 = 0xe1,
+    P33_WKUP_N_IE0 = 0xe2,
+    P33_WKUP_P_CPND0 = 0xe4,
+    P33_WKUP_N_CPND0 = 0xe5,
+    P33_WKUP_P_PND0 = 0xe6,
+    P33_WKUP_N_PND0 = 0xe7,
+    P33_WKUP_FLT_EN1 = 0xe8,
+    P33_WKUP_P_IE1 = 0xe9,
+    P33_WKUP_N_IE1 = 0xea,
+    P33_WKUP_P_CPND1 = 0xec,
+    P33_WKUP_N_CPND1 = 0xed,
+    P33_WKUP_P_PND1 = 0xee,
+    P33_WKUP_N_PND1 = 0xef,
+    P33_PV_DIR = 0xf1,
+    P33_PV_HD = 0xf5,
+    RTC_WKUP_P_IE0 = 0x91,
+    RTC_WKUP_N_IE0 = 0x92,
+    RTC_PR_DIR = 0x9b,
+    RTC_PR_HD = 0x9f,
+    RTC_ADC_CON = 0xa4,
+    RTC_OSL_CON = 0xa5,
+    RTC_RST_CON = 0xab,
+};
+
+typedef struct WL83P33 {
+    MemoryRegion iomem;
+    uint32_t con;
+    uint32_t pmu_control;
+    uint8_t dat, command, address, count;
+    uint8_t vld_keep, wdt_con;
+    uint8_t pinr_con, pinr_safe;
+    uint8_t pr_pwr;
+    uint8_t rst_con0;
+    uint8_t rst_src, rst_flag, rtc_rst_con;
+    uint8_t ana_flow0, dcd_con0, dcd_con1;
+    uint8_t iov_con0, dcv_con0, dvd_con0;
+    uint8_t avd18_con0, avd28_con0;
+    uint8_t wvdd_auto[2], rtc_adc_con, rtc_osl_con;
+    uint8_t lrc_con[2], pmu_con0, pmu_con4, lp_prp[2], lp_tmr0_con, clk_con0;
+    uint8_t vlvd_con, pcnt_con;
+    uint8_t wkup_ie[2][2], wkup_pending[2][2];
+    uint8_t port_sel[P33_PORT_SEL11 - P33_PORT_SEL0 + 1];
+    uint8_t wkup_flt_en[2];
+    uint8_t pv[P33_PV_HD - P33_PV_DIR + 1];
+    uint8_t rtc_wkup_ie[2];
+    uint8_t rtc_pr[RTC_PR_HD - RTC_PR_DIR + 1];
+    WL83MCLRState initial_mclr;
+} WL83P33;
+
+static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
+{
+    if (rtc) {
+        switch (s->address) {
+        case RTC_WKUP_P_IE0 ... RTC_WKUP_N_IE0:
+            return &s->rtc_wkup_ie[s->address - RTC_WKUP_P_IE0];
+        case RTC_PR_DIR ... RTC_PR_HD:
+            return &s->rtc_pr[s->address - RTC_PR_DIR];
+        case RTC_ADC_CON:
+            return &s->rtc_adc_con;
+        case RTC_OSL_CON:
+            return &s->rtc_osl_con;
+        case RTC_RST_CON:
+            return &s->rtc_rst_con;
+        default:
+            return NULL;
+        }
+    }
+
+    switch (s->address) {
+    case P33_ANA_FLOW0:
+        return &s->ana_flow0;
+    case P33_IOV_CON0:
+        return &s->iov_con0;
+    case P33_DCV_CON0:
+        return &s->dcv_con0;
+    case P33_DCD_CON0:
+        return &s->dcd_con0;
+    case P33_DCD_CON1:
+        return &s->dcd_con1;
+    case P33_DVD_CON0:
+        return &s->dvd_con0;
+    case P33_VLVD_CON:
+        return &s->vlvd_con;
+    case P33_RST_SRC:
+        return &s->rst_src;
+    case P33_LRC_CON0 ... P33_LRC_CON1:
+        return &s->lrc_con[s->address - P33_LRC_CON0];
+    case P33_RST_CON0:
+        return &s->rst_con0;
+    case P33_VLD_KEEP:
+        return &s->vld_keep;
+    case P33_WDT_CON:
+        return &s->wdt_con;
+    case P33_AVD18_CON0:
+        return &s->avd18_con0;
+    case P33_AVD28_CON0:
+        return &s->avd28_con0;
+    case P33_PMU_CON0:
+        return &s->pmu_con0;
+    case P33_PMU_CON4:
+        return &s->pmu_con4;
+    case P33_LP_PRP0 ... P33_LP_PRP1:
+        return &s->lp_prp[s->address - P33_LP_PRP0];
+    case P33_RST_FLAG:
+        return &s->rst_flag;
+    case P33_LP_TMR0_CON:
+        return &s->lp_tmr0_con;
+    case P33_WVDD_AUTO0 ... P33_WVDD_AUTO1:
+        return &s->wvdd_auto[s->address - P33_WVDD_AUTO0];
+    case P33_PINR_CON:
+        return &s->pinr_con;
+    case P33_PINR_SAFE:
+        return &s->pinr_safe;
+    case P33_PCNT_CON:
+        return &s->pcnt_con;
+    case P33_PR_PWR:
+        if (s->initial_mclr == WL83_MCLR_UNSET) {
+            qemu_log_mask(LOG_UNIMP,
+                          "wl83-p33: configure MCLR with -M wl83-elf,mclr=on|off\n");
+            return NULL;
+        }
+        return &s->pr_pwr;
+    case P33_CLK_CON0:
+        return &s->clk_con0;
+    case P33_PORT_SEL0 ... P33_PORT_SEL11:
+        return &s->port_sel[s->address - P33_PORT_SEL0];
+    case P33_WKUP_FLT_EN0:
+        return &s->wkup_flt_en[0];
+    case P33_WKUP_FLT_EN1:
+        return &s->wkup_flt_en[1];
+    case P33_WKUP_P_IE0 ... P33_WKUP_N_IE0:
+        return &s->wkup_ie[0][s->address - P33_WKUP_P_IE0];
+    case P33_WKUP_P_IE1 ... P33_WKUP_N_IE1:
+        return &s->wkup_ie[1][s->address - P33_WKUP_P_IE1];
+    case P33_WKUP_P_PND0 ... P33_WKUP_N_PND0:
+        return &s->wkup_pending[0][s->address - P33_WKUP_P_PND0];
+    case P33_WKUP_P_PND1 ... P33_WKUP_N_PND1:
+        return &s->wkup_pending[1][s->address - P33_WKUP_P_PND1];
+    case P33_PV_DIR ... P33_PV_HD:
+        return &s->pv[s->address - P33_PV_DIR];
+    default:
+        return NULL;
+    }
+}
+
+static bool wl83_p33_transfer(WL83P33 *s, bool rtc)
+{
+    uint8_t *reg;
+
+    switch (s->count) {
+    case 0:
+        if (s->dat != 0 && s->dat != P33_READ && s->dat != P33_OR &&
+            s->dat != P33_AND) {
+            return false;
+        }
+        s->command = s->dat;
+        break;
+    case 1:
+        s->address = s->dat;
+        break;
+    case 2:
+        if (!rtc && (s->address == P33_WKUP_P_CPND0 ||
+                     s->address == P33_WKUP_N_CPND0 ||
+                     s->address == P33_WKUP_P_CPND1 ||
+                     s->address == P33_WKUP_N_CPND1)) {
+            /* Both banks place the pending register two bytes after clear. */
+            unsigned bank = s->address >= P33_WKUP_P_CPND1;
+            unsigned edge = s->address & 1;
+
+            if (s->command == P33_READ) {
+                s->dat = 0;
+            } else if (s->command != P33_AND) {
+                s->wkup_pending[bank][edge] &= ~s->dat;
+            }
+            break;
+        }
+        reg = wl83_p33_register(s, rtc);
+        if (!reg) {
+            return false;
+        }
+        if (s->command == P33_READ) {
+            s->dat = *reg;
+        } else if (s->command == P33_OR) {
+            *reg |= s->dat;
+        } else if (s->command == P33_AND) {
+            *reg &= s->dat;
+        } else {
+            *reg = s->dat;
+        }
+        break;
+    default:
+        return false;
+    }
+    s->count++;
+    return true;
+}
+
+static MemTxResult wl83_p33_read(void *opaque, hwaddr addr, uint64_t *value,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    WL83P33 *s = opaque;
+
+    *value = addr == P33_PMU_CONTROL ? s->pmu_control :
+             addr == P33_CON ? s->con : s->dat;
+    return MEMTX_OK;
+}
+
+static MemTxResult wl83_p33_write(void *opaque, hwaddr addr, uint64_t value,
+                                  unsigned size, MemTxAttrs attrs)
+{
+    WL83P33 *s = opaque;
+
+    if (addr == P33_PMU_CONTROL) {
+        s->pmu_control = value;
+        return MEMTX_OK;
+    }
+    if (addr == P33_DAT) {
+        s->dat = value;
+        return MEMTX_OK;
+    }
+    if ((value & ~(uint64_t)(P33_CS | P33_START | P33_ALT_BANK)) ||
+        ((value & s->con & P33_CS) && ((value ^ s->con) & P33_ALT_BANK))) {
+        qemu_log_mask(LOG_UNIMP, "wl83-p33: unsupported SPI_CON write %#"
+                      PRIx64 "\n", value);
+        return MEMTX_ERROR;
+    }
+    if ((value & P33_START) &&
+        (!(value & s->con & P33_CS) ||
+         !wl83_p33_transfer(s, value & P33_ALT_BANK))) {
+        qemu_log_mask(LOG_UNIMP, "wl83-p33: unsupported transfer byte %#x"
+                      " (command %#x, address %#x, count %u)\n",
+                      s->dat, s->command, s->address, s->count);
+        return MEMTX_ERROR;
+    }
+    if (!(value & P33_CS)) {
+        s->count = 0;
+    }
+    /* Complete each byte synchronously, with BUSY reading clear. */
+    s->con = value & ~P33_START;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_p33_ops = {
+    .read_with_attrs = wl83_p33_read,
+    .write_with_attrs = wl83_p33_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_p33_reset(void *opaque)
+{
+    WL83P33 *s = opaque;
+
+    s->con = 0;
+    s->pmu_control = 0;
+    s->dat = 0;
+    s->command = 0;
+    s->address = 0;
+    s->count = 0;
+    s->vld_keep = 0;
+    s->wdt_con = 0;
+    s->pinr_con = 0;
+    s->pinr_safe = 0;
+    s->rst_con0 = 0;
+    s->rst_src = 0;
+    s->rst_flag = 0;
+    s->rtc_rst_con = 0;
+    s->ana_flow0 = 0;
+    s->iov_con0 = 0;
+    s->dcv_con0 = 0;
+    s->dvd_con0 = 0;
+    s->avd18_con0 = 0;
+    s->avd28_con0 = 0;
+    memset(s->wvdd_auto, 0, sizeof(s->wvdd_auto));
+    s->rtc_adc_con = 0;
+    s->rtc_osl_con = 0;
+    s->dcd_con0 = 0;
+    s->dcd_con1 = 0;
+    memset(s->lrc_con, 0, sizeof(s->lrc_con));
+    s->pmu_con0 = 0;
+    s->pmu_con4 = 0;
+    memset(s->lp_prp, 0, sizeof(s->lp_prp));
+    s->lp_tmr0_con = 0;
+    s->clk_con0 = 0;
+    s->vlvd_con = 0;
+    s->pcnt_con = 0;
+    memset(s->wkup_ie, 0, sizeof(s->wkup_ie));
+    memset(s->port_sel, 0, sizeof(s->port_sel));
+    memset(s->wkup_flt_en, 0, sizeof(s->wkup_flt_en));
+    memset(s->wkup_pending, 0, sizeof(s->wkup_pending));
+    memset(s->pv, 0, sizeof(s->pv));
+    memset(s->rtc_wkup_ie, 0, sizeof(s->rtc_wkup_ie));
+    memset(s->rtc_pr, 0, sizeof(s->rtc_pr));
+    s->pr_pwr = s->initial_mclr == WL83_MCLR_ON ? P33_PR_PWR_MCLR : 0;
+}
+
+void wl83_p33_init(WL83MCLRState mclr)
+{
+    WL83P33 *s = g_new0(WL83P33, 1);
+
+    s->initial_mclr = mclr;
+    memory_region_init_io(&s->iomem, NULL, &wl83_p33_ops, s, "wl83-p33", 12);
+    memory_region_add_subregion(get_system_memory(), P33_BASE, &s->iomem);
+    qemu_register_reset(wl83_p33_reset, s);
+}
