@@ -32,9 +32,11 @@
 #define WL83_WLA_CON0 0x00fe0900
 #define WL83_WLA_TEST_VBG BIT(14)
 #define WL83_ADC_BASE 0x00fc4000
+#define WL83_ADC_IO_CH BIT(2)
 #define WL83_ADC_TEST_CH BIT(3)
 #define WL83_ADC_START BIT(6)
 #define WL83_ADC_IDLE BIT(7)
+#define WL83_ADC_IO_CHANNEL_MASK (15u << 19)
 #define WL83_ADC_CHANNEL_MASK (7u << 23)
 #define WL83_ADC_PMU_CH (2u << 23)
 #define WL83_ADC_IRQ_EN BIT(28)
@@ -81,12 +83,15 @@ struct WL83ELFMachineState {
     WL83HandoffRegister sfctz_ndec_eadr;
     WL83HandoffRegister wla_con0;
     MemoryRegion adc;
+    CPUState *adc_irq_cpu;
     uint32_t adc_con;
     uint16_t adc_result;
     uint16_t adc_vbat;
     uint16_t adc_vbg;
+    uint16_t adc_pd00;
     bool adc_pending;
     bool adc_configured;
+    bool adc_pd00_configured;
     WL83HandoffRegister nsc_ns[2];
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
@@ -365,17 +370,23 @@ static MemTxResult wl83_adc_write(void *opaque, hwaddr addr, uint64_t value,
         bool vbg = s->wla_con0.value & WL83_WLA_TEST_VBG;
         uint8_t mux = wl83_p33_adc_mux(s->p33) & WL83_PMU_ADC_MUX_MASK;
 
-        if (!s->adc_configured || !s->wla_con0.initialized ||
-            (con & (WL83_ADC_IRQ_EN | WL83_ADC_CHANNEL_MASK | WL83_ADC_TEST_CH))
-            != (WL83_ADC_PMU_CH | WL83_ADC_TEST_CH) ||
-            mux != (vbg ? WL83_PMU_ADC_VBG : WL83_PMU_ADC_VBAT)) {
+        if (s->adc_configured && s->wla_con0.initialized &&
+            (con & (WL83_ADC_CHANNEL_MASK | WL83_ADC_TEST_CH | WL83_ADC_IO_CH))
+            == (WL83_ADC_PMU_CH | WL83_ADC_TEST_CH) &&
+            mux == (vbg ? WL83_PMU_ADC_VBG : WL83_PMU_ADC_VBAT)) {
+            s->adc_result = vbg ? s->adc_vbg : s->adc_vbat;
+        } else if (s->adc_pd00_configured &&
+                   (con & (WL83_ADC_IO_CHANNEL_MASK | WL83_ADC_TEST_CH |
+                           WL83_ADC_IO_CH)) == WL83_ADC_IO_CH) {
+            /* The SDK maps I/O channel zero to PD00. */
+            s->adc_result = s->adc_pd00;
+        } else {
             qemu_log_mask(LOG_UNIMP,
                           "wl83-adc: unsupported conversion CON=0x%08x "
                           "P33 mux=0x%02x WLA_CON0=0x%08x\n",
                           con, mux, s->wla_con0.value);
             return MEMTX_ERROR;
         }
-        s->adc_result = vbg ? s->adc_vbg : s->adc_vbat;
         s->adc_pending = true;
     } else if (con & WL83_ADC_CLEAR) {
         s->adc_pending = false;
@@ -383,6 +394,8 @@ static MemTxResult wl83_adc_write(void *opaque, hwaddr addr, uint64_t value,
 
     s->adc_con = con & ~(WL83_ADC_START | WL83_ADC_IDLE |
                          WL83_ADC_CLEAR | WL83_ADC_PENDING);
+    wl83_core_set_saradc_irq(s->adc_irq_cpu,
+                            s->adc_pending && (s->adc_con & WL83_ADC_IRQ_EN));
     return MEMTX_OK;
 }
 
@@ -510,6 +523,7 @@ static void wl83_elf_init(MachineState *machine)
                           WL83_NSC_NS + WL83_CORE_STRIDE);
     }
     wl83_core_init(boot->cpu);
+    s->adc_irq_cpu = boot->cpu;
     if (s->secondary) {
         wl83_core_init(s->secondary);
     }
@@ -587,27 +601,38 @@ static char *wl83_elf_get_adc_samples(Object *obj, Error **errp)
     if (!s->adc_configured) {
         return g_strdup("unset");
     }
+    if (s->adc_pd00_configured) {
+        return g_strdup_printf("0x%04x:0x%04x:0x%04x", s->adc_vbat, s->adc_vbg,
+                               s->adc_pd00);
+    }
     return g_strdup_printf("0x%04x:0x%04x", s->adc_vbat, s->adc_vbg);
 }
 
 static void wl83_elf_set_adc_samples(Object *obj, const char *value, Error **errp)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
-    uint64_t vbat, vbg;
+    uint64_t vbat, vbg, pd00 = 0;
     const char *sep;
+    bool have_pd00;
 
     if (g_str_equal(value, "unset")) {
         s->adc_configured = false;
+        s->adc_pd00_configured = false;
         return;
     }
     if (qemu_strtou64(value, &sep, 0, &vbat) || *sep != ':' ||
-        qemu_strtou64(sep + 1, NULL, 0, &vbg) ||
-        vbat >= UINT16_MAX || vbg >= UINT16_MAX) {
-        error_setg(errp, "adc-samples must be VBAT:VBG (0..65534) or unset");
+        qemu_strtou64(sep + 1, &sep, 0, &vbg) || vbat >= UINT16_MAX ||
+        vbg >= UINT16_MAX || (*sep && *sep != ':') ||
+        (*sep == ':' && (qemu_strtou64(sep + 1, NULL, 0, &pd00) ||
+                         pd00 >= UINT16_MAX))) {
+        error_setg(errp, "adc-samples must be VBAT:VBG[:PD00] (0..65534) or unset");
         return;
     }
+    have_pd00 = *sep == ':';
     s->adc_vbat = vbat;
     s->adc_vbg = vbg;
+    s->adc_pd00 = pd00;
+    s->adc_pd00_configured = have_pd00;
     s->adc_configured = true;
 }
 
@@ -633,7 +658,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_str(oc, "adc-samples", wl83_elf_get_adc_samples,
                                   wl83_elf_set_adc_samples);
     object_class_property_set_description(oc, "adc-samples",
-        "Polling test results for the PMU battery and reference ADC (VBAT:VBG)");
+        "Test ADC results for the PMU channels and PD00 (VBAT:VBG[:PD00])");
 }
 
 static const TypeInfo wl83_elf_machine_type = {

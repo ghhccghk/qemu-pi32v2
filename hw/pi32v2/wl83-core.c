@@ -24,6 +24,8 @@
 #define WL83_ISR_ENTRY 0x0011fe00
 #define WL83_IRQ_TICK 3
 #define WL83_IRQ_TIMER0 4
+#define WL83_IRQ_TIMER1 5
+#define WL83_IRQ_SARADC 15
 #define WL83_IRQ_SOFT0 120
 #define WL83_ICACHE_BASE 0x00ffe400
 #define WL83_ICACHE_BUSY BIT(30)
@@ -44,6 +46,16 @@
 #define WL83_TIMER0_ACK BIT(14)
 #define WL83_TIMER0_PENDING BIT(15)
 #define WL83_TIMER0_LRC_TICK_NS 5000
+
+#define WL83_TIMER1_BASE 0x00fc0814
+#define WL83_TIMER1_CON 0
+#define WL83_TIMER1_CNT 4
+#define WL83_TIMER1_PRD 8
+#define WL83_TIMER1_ACK BIT(14)
+#define WL83_TIMER1_PENDING BIT(15)
+#define WL83_TIMER1_STD12M_MODE 0x1401
+#define WL83_TIMER1_PRESCALE_MASK (0xf << 4)
+#define WL83_TIMER1_HZ 12000000
 
 typedef struct WL83ICache {
     MemoryRegion iomem;
@@ -66,6 +78,8 @@ typedef struct WL83Core {
     int64_t tick_epoch_ns;
     bool tick_pending;
     bool timer0_pending;
+    bool timer1_pending;
+    bool saradc_pending;
     uint32_t wake_irq;
     uint32_t icfg[32];
     uint8_t soft_pending;
@@ -80,6 +94,14 @@ typedef struct WL83Timer0 {
     int64_t epoch_ns;
     bool pending;
 } WL83Timer0;
+
+typedef struct WL83Timer1 {
+    MemoryRegion iomem;
+    QEMUTimer *timer;
+    WL83Core *owner;
+    uint32_t regs[5];
+    int64_t epoch_ns;
+} WL83Timer1;
 
 typedef struct WL83DebugRegisters {
     MemoryRegion iomem;
@@ -133,7 +155,6 @@ static void wl83_debug_init(void)
         { 0x00ff0200, 4, "wl83-cemu.wren" },
         { 0x00ff0214, 16, "wl83-cemu.msg" },
         { 0x00fc0300, 12, "wl83-wwdg" },
-        { 0x00fc0814, 0x14, "wl83-timer1" },
         { 0x00ff031c, 4, "wl83-tzmpu.con7" },
         { 0x00ff035c, 4, "wl83-tzmpu.cid7" },
         { 0x00ff039c, 4, "wl83-tzmpu.beg7" },
@@ -162,10 +183,22 @@ static int wl83_pending_irq(void *opaque)
     int selected = -1;
     unsigned priority = 0;
     unsigned tick_config = extract32(s->icfg[0], WL83_IRQ_TICK * 4, 4);
+    unsigned timer1_config = extract32(s->icfg[0], WL83_IRQ_TIMER1 * 4, 4);
+    unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
 
     if (s->tick_pending && (tick_config & 1)) {
         selected = WL83_IRQ_TICK;
         priority = tick_config >> 1;
+    }
+    if (s->timer1_pending && (timer1_config & 1) &&
+        (selected < 0 || (timer1_config >> 1) > priority)) {
+        selected = WL83_IRQ_TIMER1;
+        priority = timer1_config >> 1;
+    }
+    if (s->saradc_pending && (saradc_config & 1) &&
+        (selected < 0 || (saradc_config >> 1) > priority)) {
+        selected = WL83_IRQ_SARADC;
+        priority = saradc_config >> 1;
     }
 
     for (unsigned bit = 0; bit < 8; bit++) {
@@ -194,6 +227,14 @@ static bool wl83_idle_wake_pending(void *opaque)
     WL83Core *s = opaque;
 
     return s->timer0_pending && s->wake_irq == WL83_IRQ_TIMER0;
+}
+
+void wl83_core_set_saradc_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->saradc_pending = level;
+    wl83_irq_update(s);
 }
 
 static void wl83_timer0_wake(CPUState *cpu, run_on_cpu_data data)
@@ -314,6 +355,138 @@ static void wl83_timer0_init(void)
                           "wl83-timer0-lrc", 12);
     memory_region_add_subregion(get_system_memory(), WL83_TIMER0_BASE, &s->iomem);
     qemu_register_reset(wl83_timer0_reset, s);
+}
+
+static bool wl83_timer1_running(WL83Timer1 *s)
+{
+    return (s->regs[0] & ~WL83_TIMER1_PRESCALE_MASK) == WL83_TIMER1_STD12M_MODE &&
+           s->regs[WL83_TIMER1_PRD / 4] != 0;
+}
+
+static unsigned wl83_timer1_prescale(WL83Timer1 *s)
+{
+    /* The SDK timer_div table stores powers of two in encoded order. */
+    static const uint8_t shifts[16] = {
+        0, 2, 4, 6, 1, 3, 5, 7, 8, 10, 12, 14, 9, 11, 13, 15,
+    };
+
+    return shifts[extract32(s->regs[0], 4, 4)];
+}
+
+static uint64_t wl83_timer1_elapsed(WL83Timer1 *s, int64_t now)
+{
+    return muldiv64(now - s->epoch_ns, WL83_TIMER1_HZ, NANOSECONDS_PER_SECOND)
+           >> wl83_timer1_prescale(s);
+}
+
+static uint32_t wl83_timer1_count(WL83Timer1 *s, int64_t now)
+{
+    uint64_t count = s->regs[WL83_TIMER1_CNT / 4];
+
+    if (wl83_timer1_running(s)) {
+        count += wl83_timer1_elapsed(s, now);
+        count %= s->regs[WL83_TIMER1_PRD / 4];
+    }
+    return count;
+}
+
+static void wl83_timer1_schedule(WL83Timer1 *s, int64_t now)
+{
+    uint64_t ticks = wl83_timer1_elapsed(s, now) +
+                     s->regs[WL83_TIMER1_PRD / 4] - wl83_timer1_count(s, now);
+    uint64_t deadline = muldiv64_round_up(ticks << wl83_timer1_prescale(s),
+                                          NANOSECONDS_PER_SECOND, WL83_TIMER1_HZ);
+
+    timer_mod_ns(s->timer, s->epoch_ns + deadline);
+}
+
+static void wl83_timer1_expired(void *opaque)
+{
+    WL83Timer1 *s = opaque;
+
+    s->owner->timer1_pending = true;
+    wl83_irq_update(s->owner);
+    wl83_timer1_schedule(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+}
+
+static uint64_t wl83_timer1_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83Timer1 *s = opaque;
+
+    if (addr == WL83_TIMER1_CNT) {
+        return wl83_timer1_count(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+    }
+    if (addr == WL83_TIMER1_CON && s->owner->timer1_pending) {
+        return s->regs[0] | WL83_TIMER1_PENDING;
+    }
+    return s->regs[addr / 4];
+}
+
+static void wl83_timer1_write(void *opaque, hwaddr addr, uint64_t value,
+                             unsigned size)
+{
+    WL83Timer1 *s = opaque;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (addr > WL83_TIMER1_PRD) {
+        qemu_log_mask(LOG_UNIMP, "wl83-timer1: PWM/filter register storage only\n");
+        s->regs[addr / 4] = value;
+        return;
+    }
+    if (addr == WL83_TIMER1_CON) {
+        if (value & WL83_TIMER1_ACK) {
+            s->owner->timer1_pending = false;
+            wl83_irq_update(s->owner);
+        }
+        value &= ~(WL83_TIMER1_ACK | WL83_TIMER1_PENDING);
+        if (value == s->regs[0]) {
+            return;
+        }
+        if ((value & 3) &&
+            (value & ~WL83_TIMER1_PRESCALE_MASK) != WL83_TIMER1_STD12M_MODE) {
+            qemu_log_mask(LOG_UNIMP, "wl83-timer1: unsupported control %#"
+                          PRIx64 "\n", value);
+        }
+    }
+    s->regs[WL83_TIMER1_CNT / 4] = wl83_timer1_count(s, now);
+    s->regs[addr / 4] = value;
+    s->epoch_ns = now;
+
+    if (wl83_timer1_running(s)) {
+        wl83_timer1_schedule(s, now);
+    } else {
+        timer_del(s->timer);
+    }
+}
+
+static const MemoryRegionOps wl83_timer1_ops = {
+    .read = wl83_timer1_read,
+    .write = wl83_timer1_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_timer1_reset(void *opaque)
+{
+    WL83Timer1 *s = opaque;
+
+    timer_del(s->timer);
+    memset(s->regs, 0, sizeof(s->regs));
+    s->epoch_ns = 0;
+}
+
+static void wl83_timer1_init(WL83Core *owner)
+{
+    WL83Timer1 *s = g_new0(WL83Timer1, 1);
+
+    /* The demo firmware registers IRQ 5 on core 0. */
+    s->owner = owner;
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, wl83_timer1_expired, s);
+    memory_region_init_io(&s->iomem, NULL, &wl83_timer1_ops, s,
+                          "wl83-timer1", sizeof(s->regs));
+    memory_region_add_subregion(get_system_memory(), WL83_TIMER1_BASE, &s->iomem);
+    qemu_register_reset(wl83_timer1_reset, s);
 }
 
 static uint64_t wl83_wake_read(void *opaque, hwaddr addr, unsigned size)
@@ -592,6 +765,8 @@ static void wl83_core_reset(void *opaque)
     s->tick_epoch_ns = 0;
     s->tick_pending = false;
     s->timer0_pending = false;
+    s->timer1_pending = false;
+    s->saradc_pending = false;
     s->wake_irq = 0;
     memset(s->icfg, 0, sizeof(s->icfg));
     s->soft_pending = 0;
@@ -613,6 +788,7 @@ void wl83_core_init(CPUState *cpu)
     if (!offset) {
         wl83_debug_init();
         wl83_timer0_init();
+        wl83_timer1_init(s);
     }
     pi32->pending_irq = wl83_pending_irq;
     pi32->idle_wake_pending = wl83_idle_wake_pending;

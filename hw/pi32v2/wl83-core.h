@@ -3,5 +3,6 @@
 #define WL83_CORE_H
 
 void wl83_core_init(CPUState *cpu);
+void wl83_core_set_saradc_irq(CPUState *cpu, bool level);
 
 #endif
