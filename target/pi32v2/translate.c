@@ -1079,6 +1079,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_SMAX_RRR:
         tcg_gen_smax_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         break;
+    case PI32V2_UMIN_RRR:
+        tcg_gen_umin_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
+        break;
     case PI32V2_AND_RR_ST_W_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
 

@@ -231,6 +231,7 @@ typedef enum PI32V2Opcode {
     PI32V2_FDIV,
     PI32V2_UTOF,
     PI32V2_FTOU_TRUNC,
+    PI32V2_UMIN_RRR,
 } PI32V2Opcode;
 
 typedef struct PI32V2Insn {
