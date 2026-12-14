@@ -96,12 +96,17 @@ struct WL83ELFMachineState {
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
     CPUState *secondary;
+    uint32_t boot_info_addr;
+    uint32_t cpu1_ssp;
     int lock_owner;
 };
 
 static void wl83_cpu1_start(CPUState *cpu, run_on_cpu_data data)
 {
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(current_machine);
+
     cpu_reset(cpu);
+    PI32V2_CPU(cpu)->env.ssp = s->cpu1_ssp;
     cpu_set_pc(cpu, data.host_ulong);
     cpu->halted = false;
 }
@@ -288,6 +293,7 @@ static void wl83_elf_reset(void *opaque)
 
     cpu_reset(boot->cpu);
     cpu_set_pc(boot->cpu, boot->entry);
+    PI32V2_CPU(boot->cpu)->env.regs[0] = boot->machine->boot_info_addr;
     boot->machine->lock_owner = 0;
     for (size_t i = 0; i < ARRAY_SIZE(boot->machine->pmu); i++) {
         memset(boot->machine->pmu[i].regs, 0, sizeof(boot->machine->pmu[i].regs));
@@ -429,6 +435,10 @@ static void wl83_elf_init(MachineState *machine)
     }
     if (!wl83_elf_check(path, &error_fatal)) {
         return;
+    }
+    if (s->cpu1_ssp && machine->smp.cpus < 2) {
+        error_report("wl83-elf: boot-handoff CPU1 stack requires -smp 2");
+        exit(EXIT_FAILURE);
     }
     for (unsigned i = 0; i < ARRAY_SIZE(wl83_elf_regions); i++) {
         const struct WL83ELFRegion *region = &wl83_elf_regions[i];
@@ -636,6 +646,31 @@ static void wl83_elf_set_adc_samples(Object *obj, const char *value, Error **err
     s->adc_configured = true;
 }
 
+static char *wl83_elf_get_boot_handoff(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    return g_strdup_printf("0x%08x:0x%08x", s->boot_info_addr, s->cpu1_ssp);
+}
+
+static void wl83_elf_set_boot_handoff(Object *obj, const char *value,
+                                     Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const char *sep;
+    uint64_t info, ssp;
+
+    if (parse_uint(value, &sep, 0, &info) || *sep != ':' ||
+        parse_uint_full(sep + 1, 0, &ssp) ||
+        info > UINT32_MAX || ssp > UINT32_MAX || ((info | ssp) & 3)) {
+        error_setg(errp, "boot-handoff requires two 32-bit aligned addresses"
+                   " (BOOT_INFO:CPU1_SSP)");
+        return;
+    }
+    s->boot_info_addr = info;
+    s->cpu1_ssp = ssp;
+}
+
 static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -659,6 +694,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_adc_samples);
     object_class_property_set_description(oc, "adc-samples",
         "Test ADC results for the PMU channels and PD00 (VBAT:VBG[:PD00])");
+    object_class_property_add_str(oc, "boot-handoff",
+                                  wl83_elf_get_boot_handoff,
+                                  wl83_elf_set_boot_handoff);
+    object_class_property_set_description(oc, "boot-handoff",
+        "Direct boot input for CPU0 R0 and CPU1 SSP (BOOT_INFO:CPU1_SSP)");
 }
 
 static const TypeInfo wl83_elf_machine_type = {
