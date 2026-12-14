@@ -652,6 +652,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_OR_W_IMM:
     case PI32V2_AND_W_IMM:
     case PI32V2_ADD_W_R:
+    case PI32V2_SUB_W_R:
     case PI32V2_ADD_W_IMM: {
         TCGv_i32 addr = gen_address(insn);
         TCGv_i32 value = tcg_temp_new_i32();
@@ -663,6 +664,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_addi_i32(value, value, insn.extra);
         } else if (insn.op == PI32V2_ADD_W_R) {
             tcg_gen_add_i32(value, value, regs[insn.rd]);
+        } else if (insn.op == PI32V2_SUB_W_R) {
+            tcg_gen_sub_i32(value, value, regs[insn.rd]);
         } else {
             tcg_gen_andi_i32(value, value, insn.extra);
         }

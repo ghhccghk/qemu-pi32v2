@@ -552,14 +552,19 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LOGIC_W_R:
     case PI32V2_LOGIC_W_BIT_R:
     case PI32V2_ADD_W_R:
-        if (insn.op == PI32V2_ADD_W_R && (words[1] & 3)) {
-            insn.op = PI32V2_ILLEGAL;
-            break;
+    case PI32V2_SUB_W_R:
+        if (insn.op == PI32V2_ADD_W_R) {
+            if ((words[1] & 3) == 2) {
+                insn.op = PI32V2_SUB_W_R;
+            } else if (words[1] & 3) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
         }
         insn.rs = words[1] >> 12;
         insn.rd = (words[1] >> 8) & 15;
         insn.imm = signed_field((words[1] >> 2) & 63, 6) * 4;
-        insn.extra = words[1] & 3;
+        insn.extra = insn.op == PI32V2_SUB_W_R ? 0 : (words[1] & 3);
         break;
     case PI32V2_LD_W_PRE_REG:
     case PI32V2_ST_W_PRE_REG:
