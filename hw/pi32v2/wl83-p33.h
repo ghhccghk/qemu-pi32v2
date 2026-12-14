@@ -8,6 +8,9 @@ typedef enum WL83MCLRState {
     WL83_MCLR_ON,
 } WL83MCLRState;
 
-void wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages);
+typedef struct WL83P33 WL83P33;
+
+WL83P33 *wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages);
+uint8_t wl83_p33_adc_mux(const WL83P33 *s);
 
 #endif

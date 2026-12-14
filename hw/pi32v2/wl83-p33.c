@@ -19,6 +19,7 @@ enum {
     P33_AND = 0x40,
     P33_READ = 0x80,
     P33_ANA_FLOW0 = 0x00,
+    P33_PMU_ADC0 = 0x04,
     P33_IOV_CON0 = 0x06,
     P33_DCV_CON0 = 0x08,
     P33_DCD_CON0 = 0x09,
@@ -78,7 +79,7 @@ enum {
     RTC_RST_CON = 0xab,
 };
 
-typedef struct WL83P33 {
+struct WL83P33 {
     MemoryRegion iomem;
     uint32_t con;
     uint32_t pmu_control;
@@ -88,7 +89,7 @@ typedef struct WL83P33 {
     uint8_t pr_pwr;
     uint8_t rst_con0;
     uint8_t rst_src, rst_flag, rtc_rst_con;
-    uint8_t ana_flow0, dcd_con0, dcd_con1;
+    uint8_t ana_flow0, pmu_adc0, dcd_con0, dcd_con1;
     uint8_t iov_con0, dcv_con0, dvd_con0;
     uint8_t avd18_con0, avd28_con0;
     uint8_t wvdd_auto[2], rtc_adc_con, rtc_osl_con;
@@ -104,7 +105,12 @@ typedef struct WL83P33 {
     uint8_t rtc_wkup_ie[2];
     uint8_t rtc_pr[RTC_PR_HD - RTC_PR_DIR + 1];
     WL83MCLRState initial_mclr;
-} WL83P33;
+};
+
+uint8_t wl83_p33_adc_mux(const WL83P33 *s)
+{
+    return s->pmu_adc0;
+}
 
 static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
 {
@@ -128,6 +134,8 @@ static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
     switch (s->address) {
     case P33_ANA_FLOW0:
         return &s->ana_flow0;
+    case P33_PMU_ADC0:
+        return &s->pmu_adc0;
     case P33_IOV_CON0:
         return &s->iov_con0;
     case P33_DCV_CON0:
@@ -345,6 +353,7 @@ static void wl83_p33_reset(void *opaque)
     s->rst_flag = 0;
     s->rtc_rst_con = 0;
     s->ana_flow0 = 0;
+    s->pmu_adc0 = 0;
     s->iov_con0 = 0;
     s->dcv_con0 = 0;
     s->dvd_con0 = 0;
@@ -374,7 +383,7 @@ static void wl83_p33_reset(void *opaque)
     s->pr_pwr = s->initial_mclr == WL83_MCLR_ON ? P33_PR_PWR_MCLR : 0;
 }
 
-void wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages)
+WL83P33 *wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages)
 {
     WL83P33 *s = g_new0(WL83P33, 1);
 
@@ -386,4 +395,5 @@ void wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages)
     memory_region_init_io(&s->iomem, NULL, &wl83_p33_ops, s, "wl83-p33", 12);
     memory_region_add_subregion(get_system_memory(), P33_BASE, &s->iomem);
     qemu_register_reset(wl83_p33_reset, s);
+    return s;
 }

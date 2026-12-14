@@ -30,6 +30,20 @@
 #define WL83_SFCTZ_NDEC_SADR 0x00fe0210
 #define WL83_SFCTZ_NDEC_EADR 0x00fe0214
 #define WL83_WLA_CON0 0x00fe0900
+#define WL83_WLA_TEST_VBG BIT(14)
+#define WL83_ADC_BASE 0x00fc4000
+#define WL83_ADC_TEST_CH BIT(3)
+#define WL83_ADC_START BIT(6)
+#define WL83_ADC_IDLE BIT(7)
+#define WL83_ADC_CHANNEL_MASK (7u << 23)
+#define WL83_ADC_PMU_CH (2u << 23)
+#define WL83_ADC_IRQ_EN BIT(28)
+#define WL83_ADC_CLEAR BIT(29)
+#define WL83_ADC_PENDING BIT(30)
+#define WL83_ADC_ENABLE BIT(31)
+#define WL83_PMU_ADC_MUX_MASK 0x2f
+#define WL83_PMU_ADC_VBG 0x21
+#define WL83_PMU_ADC_VBAT 0x2b
 #define WL83_RAND64_BASE 0x00fc4800
 #define WL83_PMU_BASE 0x00ffe0c0
 #define WL83_PMU_RELEASE BIT(0)
@@ -58,6 +72,7 @@ typedef struct WL83CorePMU {
 struct WL83ELFMachineState {
     MachineState parent_obj;
     WL83MCLRState mclr;
+    WL83P33 *p33;
     uint32_t efuse_pages[2];
     bool efuse_configured;
     WL83HandoffRegister sdtap_con;
@@ -65,6 +80,13 @@ struct WL83ELFMachineState {
     WL83HandoffRegister sfctz_ndec_sadr;
     WL83HandoffRegister sfctz_ndec_eadr;
     WL83HandoffRegister wla_con0;
+    MemoryRegion adc;
+    uint32_t adc_con;
+    uint16_t adc_result;
+    uint16_t adc_vbat;
+    uint16_t adc_vbg;
+    bool adc_pending;
+    bool adc_configured;
     WL83HandoffRegister nsc_ns[2];
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
@@ -316,6 +338,71 @@ static void wl83_handoff_init(WL83HandoffRegister *reg, const char *name,
     qemu_register_reset(wl83_handoff_reset, reg);
 }
 
+static uint64_t wl83_adc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83ELFMachineState *s = opaque;
+
+    if (addr == 4) {
+        return s->adc_result;
+    }
+    return s->adc_con | WL83_ADC_IDLE |
+           (s->adc_pending ? WL83_ADC_PENDING : 0);
+}
+
+static MemTxResult wl83_adc_write(void *opaque, hwaddr addr, uint64_t value,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    WL83ELFMachineState *s = opaque;
+    uint32_t con = value;
+
+    if (addr) {
+        qemu_log_mask(LOG_GUEST_ERROR, "wl83-adc: write to read-only RES\n");
+        return MEMTX_ERROR;
+    }
+
+    if ((con & (WL83_ADC_ENABLE | WL83_ADC_START)) ==
+        (WL83_ADC_ENABLE | WL83_ADC_START)) {
+        bool vbg = s->wla_con0.value & WL83_WLA_TEST_VBG;
+        uint8_t mux = wl83_p33_adc_mux(s->p33) & WL83_PMU_ADC_MUX_MASK;
+
+        if (!s->adc_configured || !s->wla_con0.initialized ||
+            (con & (WL83_ADC_IRQ_EN | WL83_ADC_CHANNEL_MASK | WL83_ADC_TEST_CH))
+            != (WL83_ADC_PMU_CH | WL83_ADC_TEST_CH) ||
+            mux != (vbg ? WL83_PMU_ADC_VBG : WL83_PMU_ADC_VBAT)) {
+            qemu_log_mask(LOG_UNIMP,
+                          "wl83-adc: unsupported conversion CON=0x%08x "
+                          "P33 mux=0x%02x WLA_CON0=0x%08x\n",
+                          con, mux, s->wla_con0.value);
+            return MEMTX_ERROR;
+        }
+        s->adc_result = vbg ? s->adc_vbg : s->adc_vbat;
+        s->adc_pending = true;
+    } else if (con & WL83_ADC_CLEAR) {
+        s->adc_pending = false;
+    }
+
+    s->adc_con = con & ~(WL83_ADC_START | WL83_ADC_IDLE |
+                         WL83_ADC_CLEAR | WL83_ADC_PENDING);
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_adc_ops = {
+    .read = wl83_adc_read,
+    .write_with_attrs = wl83_adc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_adc_reset(void *opaque)
+{
+    WL83ELFMachineState *s = opaque;
+
+    s->adc_con = 0;
+    s->adc_result = 0;
+    s->adc_pending = false;
+}
+
 static void wl83_elf_init(MachineState *machine)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(machine);
@@ -397,7 +484,8 @@ static void wl83_elf_init(MachineState *machine)
                   wl83_elf_regions[WL83_CODE].size,
                   WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size);
     wl83_crc_init();
-    wl83_p33_init(s->mclr, s->efuse_configured ? s->efuse_pages : NULL);
+    s->p33 = wl83_p33_init(s->mclr,
+                          s->efuse_configured ? s->efuse_pages : NULL);
     wl83_clock_init();
     memory_region_init_io(&s->rand64, OBJECT(s), &wl83_rand64_ops, s,
                           "wl83-rand64", 8);
@@ -413,6 +501,9 @@ static void wl83_elf_init(MachineState *machine)
     wl83_handoff_init(&s->sfctz_ndec_eadr, "wl83-sfctz.ndec-eadr",
                       WL83_SFCTZ_NDEC_EADR);
     wl83_handoff_init(&s->wla_con0, "wl83-wl-rfd.wla-con0", WL83_WLA_CON0);
+    memory_region_init_io(&s->adc, OBJECT(s), &wl83_adc_ops, s, "wl83-adc", 8);
+    memory_region_add_subregion(get_system_memory(), WL83_ADC_BASE, &s->adc);
+    qemu_register_reset(wl83_adc_reset, s);
     wl83_handoff_init(&s->nsc_ns[0], "wl83-cpu0.nsc-ns", WL83_NSC_NS);
     if (s->secondary) {
         wl83_handoff_init(&s->nsc_ns[1], "wl83-cpu1.nsc-ns",
@@ -489,6 +580,37 @@ static void wl83_elf_set_efuse_pages(Object *obj, const char *value, Error **err
     s->efuse_configured = true;
 }
 
+static char *wl83_elf_get_adc_samples(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->adc_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("0x%04x:0x%04x", s->adc_vbat, s->adc_vbg);
+}
+
+static void wl83_elf_set_adc_samples(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    uint64_t vbat, vbg;
+    const char *sep;
+
+    if (g_str_equal(value, "unset")) {
+        s->adc_configured = false;
+        return;
+    }
+    if (qemu_strtou64(value, &sep, 0, &vbat) || *sep != ':' ||
+        qemu_strtou64(sep + 1, NULL, 0, &vbg) ||
+        vbat >= UINT16_MAX || vbg >= UINT16_MAX) {
+        error_setg(errp, "adc-samples must be VBAT:VBG (0..65534) or unset");
+        return;
+    }
+    s->adc_vbat = vbat;
+    s->adc_vbg = vbg;
+    s->adc_configured = true;
+}
+
 static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -508,6 +630,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_efuse_pages);
     object_class_property_set_description(oc, "efuse-pages",
         "Test values for two read-only eFuse pages (PAGE0:PAGE1 or unset)");
+    object_class_property_add_str(oc, "adc-samples", wl83_elf_get_adc_samples,
+                                  wl83_elf_set_adc_samples);
+    object_class_property_set_description(oc, "adc-samples",
+        "Polling test results for the PMU battery and reference ADC (VBAT:VBG)");
 }
 
 static const TypeInfo wl83_elf_machine_type = {
