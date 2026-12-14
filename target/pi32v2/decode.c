@@ -279,8 +279,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     if (!encoding) {
         return insn;
     }
-    if ((first & 0xfff8) == 0xecd8 && !(words[1] & 3)) {
-        insn.op = PI32V2_LD_W_POST;
+    if ((first & 0xfff8) == 0xecd8 && !(words[1] & 2)) {
+        insn.op = (words[1] & 1) ? PI32V2_ST_W_POST : PI32V2_LD_W_POST;
         insn.rd = words[1] >> 12;
         insn.rs = (words[1] >> 4) & 15;
         insn.imm = signed_field(((first & 7) << 6) |
@@ -692,6 +692,12 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.imm = (first & 8) ? -4 : 4;
         break;
     case PI32V2_REP_COPY_POST:
+        if ((words[1] & 0xfff8) == 0xecd8 && (words[2] & 3) == 1) {
+            insn = pi32v2_decode(words + 1);
+            insn.op = PI32V2_REP_ST_W_POST;
+            insn.extra = low + 1;
+            break;
+        }
         if ((words[1] & 0xfffc) == 0xedd0 && (words[2] & 1)) {
             insn = pi32v2_decode(words + 1);
             insn.op = PI32V2_REP_ST_H_POST;
