@@ -1014,6 +1014,30 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_MUL_RRR:
         tcg_gen_mul_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         goto set_nz;
+    case PI32V2_MUL_U_PAIR_ST_W_PAR: {
+        PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
+
+        tcg_gen_qemu_st_i32(regs[store.rd], gen_address(store), 0, MO_LEUL);
+        tcg_gen_mulu2_i32(regs[insn.rd], regs[insn.rd + 1],
+                          regs[insn.rs], regs[insn.extra]);
+        break;
+    }
+    case PI32V2_DIV_U_PAIR: {
+        TCGv_i64 dividend = tcg_temp_new_i64();
+        TCGv_i64 divisor = tcg_temp_new_i64();
+        TCGv_i64 safe_divisor = tcg_temp_new_i64();
+        TCGv_i64 quotient = tcg_temp_new_i64();
+        TCGv_i64 zero = tcg_constant_i64(0);
+
+        tcg_gen_concat_i32_i64(dividend, regs[insn.rs], regs[insn.rs + 1]);
+        tcg_gen_extu_i32_i64(divisor, regs[insn.extra]);
+        tcg_gen_movcond_i64(TCG_COND_EQ, safe_divisor, divisor, zero,
+                            tcg_constant_i64(1), divisor);
+        tcg_gen_divu_i64(quotient, dividend, safe_divisor);
+        tcg_gen_movcond_i64(TCG_COND_EQ, quotient, divisor, zero, zero, quotient);
+        tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], quotient);
+        break;
+    }
     case PI32V2_MUL_PAIR:
         if (insn.imm) {
             tcg_gen_muls2_i32(regs[insn.rd], regs[insn.rd + 1],

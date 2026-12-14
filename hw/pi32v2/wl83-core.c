@@ -19,9 +19,11 @@
 #define WL83_TTMR_HZ 16000000
 #define WL83_ICFG_BASE 0x00ffe100
 #define WL83_ILAT_BASE 0x00ffe1a0
+#define WL83_IWKUP_NUM 0x00ffe1b0
 #define WL83_CORE_STRIDE 0x800
 #define WL83_ISR_ENTRY 0x0011fe00
 #define WL83_IRQ_TICK 3
+#define WL83_IRQ_TIMER0 4
 #define WL83_IRQ_SOFT0 120
 #define WL83_ICACHE_BASE 0x00ffe400
 #define WL83_ICACHE_BUSY BIT(30)
@@ -32,6 +34,16 @@
 #define WL83_L1P_INVALIDATE_LINE 0x00ff05d4
 #define WL83_L1P_TAG_BASE 0x0037c000
 #define WL83_L1P_TAG_SCAN_SIZE (1024 * 8)
+
+#define WL83_TIMER0_BASE 0x00fc0800
+#define WL83_TIMER0_CON 0
+#define WL83_TIMER0_CNT 4
+#define WL83_TIMER0_PRD 8
+#define WL83_TIMER0_STOP 0
+#define WL83_TIMER0_LRC_MODE 0x1001
+#define WL83_TIMER0_ACK BIT(14)
+#define WL83_TIMER0_PENDING BIT(15)
+#define WL83_TIMER0_LRC_TICK_NS 5000
 
 typedef struct WL83ICache {
     MemoryRegion iomem;
@@ -44,6 +56,7 @@ typedef struct WL83Core {
     MemoryRegion tick_iomem;
     MemoryRegion icfg_iomem;
     MemoryRegion latch_iomem;
+    MemoryRegion wake_iomem;
     MemoryRegion l1p_status;
     MemoryRegion l1p_tags;
     MemoryRegion l1p_invalidate;
@@ -52,10 +65,21 @@ typedef struct WL83Core {
     QEMUTimer *tick_timer;
     int64_t tick_epoch_ns;
     bool tick_pending;
+    bool timer0_pending;
+    uint32_t wake_irq;
     uint32_t icfg[32];
     uint8_t soft_pending;
     WL83ICache icache[2];
 } WL83Core;
+
+typedef struct WL83Timer0 {
+    MemoryRegion iomem;
+    QEMUTimer *timer;
+    WL83Core *owner;
+    uint32_t control, count, period;
+    int64_t epoch_ns;
+    bool pending;
+} WL83Timer0;
 
 typedef struct WL83DebugRegisters {
     MemoryRegion iomem;
@@ -164,6 +188,156 @@ static void wl83_irq_update(WL83Core *s)
         cpu_reset_interrupt(s->cpu, CPU_INTERRUPT_HARD);
     }
 }
+
+static bool wl83_idle_wake_pending(void *opaque)
+{
+    WL83Core *s = opaque;
+
+    return s->timer0_pending && s->wake_irq == WL83_IRQ_TIMER0;
+}
+
+static void wl83_timer0_wake(CPUState *cpu, run_on_cpu_data data)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    if (wl83_idle_wake_pending(s)) {
+        cpu->halted = false;
+    }
+}
+
+static void wl83_timer0_expired(void *opaque)
+{
+    WL83Timer0 *s = opaque;
+
+    s->pending = true;
+    s->count = s->period;
+    if (s->owner) {
+        s->owner->timer0_pending = true;
+        if (wl83_idle_wake_pending(s->owner)) {
+            async_run_on_cpu(s->owner->cpu, wl83_timer0_wake, RUN_ON_CPU_NULL);
+        }
+    }
+}
+
+static uint64_t wl83_timer0_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83Timer0 *s = opaque;
+
+    switch (addr) {
+    case WL83_TIMER0_CNT:
+        if (timer_pending(s->timer)) {
+            int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            uint64_t elapsed = (now - s->epoch_ns) / WL83_TIMER0_LRC_TICK_NS;
+
+            return MIN((uint64_t)s->count + elapsed, s->period);
+        }
+        return s->count;
+    case WL83_TIMER0_PRD:
+        return s->period;
+    default:
+        return s->control | (s->pending ? WL83_TIMER0_PENDING : 0);
+    }
+}
+
+static MemTxResult wl83_timer0_write(void *opaque, hwaddr addr, uint64_t value,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    WL83Timer0 *s = opaque;
+
+    if (addr != WL83_TIMER0_CON && s->control == WL83_TIMER0_LRC_MODE) {
+        qemu_log_mask(LOG_UNIMP, "wl83-timer0: register write while running\n");
+        return MEMTX_ERROR;
+    }
+    if (addr == WL83_TIMER0_CNT) {
+        s->count = value;
+    } else if (addr == WL83_TIMER0_PRD) {
+        s->period = value;
+    } else {
+        uint32_t control = value & ~(WL83_TIMER0_ACK | WL83_TIMER0_PENDING);
+
+        if (control != WL83_TIMER0_STOP && control != WL83_TIMER0_LRC_MODE) {
+            qemu_log_mask(LOG_UNIMP, "wl83-timer0: unsupported control %#x\n",
+                          control);
+            return MEMTX_ERROR;
+        }
+        if (value & WL83_TIMER0_ACK) {
+            s->pending = false;
+            if (s->owner) {
+                s->owner->timer0_pending = false;
+            }
+        }
+        if (control != s->control) {
+            if (control == WL83_TIMER0_LRC_MODE && s->pending) {
+                qemu_log_mask(LOG_UNIMP, "wl83-timer0: restart without acknowledgement\n");
+                return MEMTX_ERROR;
+            }
+            s->control = control;
+            if (control == WL83_TIMER0_LRC_MODE) {
+                uint64_t ticks = s->period > s->count ? s->period - s->count : 1;
+
+                s->owner = current_cpu ? PI32V2_CPU(current_cpu)->irq_opaque : NULL;
+                s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+                timer_mod_ns(s->timer, s->epoch_ns + ticks * WL83_TIMER0_LRC_TICK_NS);
+            } else {
+                s->count = wl83_timer0_read(s, WL83_TIMER0_CNT, 4);
+                timer_del(s->timer);
+            }
+        }
+    }
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_timer0_ops = {
+    .read = wl83_timer0_read,
+    .write_with_attrs = wl83_timer0_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_timer0_reset(void *opaque)
+{
+    WL83Timer0 *s = opaque;
+
+    timer_del(s->timer);
+    s->control = s->count = s->period = 0;
+    s->owner = NULL;
+    s->pending = false;
+}
+
+static void wl83_timer0_init(void)
+{
+    WL83Timer0 *s = g_new0(WL83Timer0, 1);
+
+    s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, wl83_timer0_expired, s);
+    memory_region_init_io(&s->iomem, NULL, &wl83_timer0_ops, s,
+                          "wl83-timer0-lrc", 12);
+    memory_region_add_subregion(get_system_memory(), WL83_TIMER0_BASE, &s->iomem);
+    qemu_register_reset(wl83_timer0_reset, s);
+}
+
+static uint64_t wl83_wake_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83Core *s = opaque;
+
+    return s->wake_irq;
+}
+
+static void wl83_wake_write(void *opaque, hwaddr addr, uint64_t value,
+                            unsigned size)
+{
+    WL83Core *s = opaque;
+
+    s->wake_irq = value;
+}
+
+static const MemoryRegionOps wl83_wake_ops = {
+    .read = wl83_wake_read,
+    .write = wl83_wake_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
 
 static uint64_t wl83_tick_elapsed(WL83Core *s, int64_t now)
 {
@@ -417,6 +591,8 @@ static void wl83_core_reset(void *opaque)
     timer_del(s->tick_timer);
     s->tick_epoch_ns = 0;
     s->tick_pending = false;
+    s->timer0_pending = false;
+    s->wake_irq = 0;
     memset(s->icfg, 0, sizeof(s->icfg));
     s->soft_pending = 0;
     for (size_t i = 0; i < ARRAY_SIZE(s->icache); i++) {
@@ -436,8 +612,10 @@ void wl83_core_init(CPUState *cpu)
     s->cpu = cpu;
     if (!offset) {
         wl83_debug_init();
+        wl83_timer0_init();
     }
     pi32->pending_irq = wl83_pending_irq;
+    pi32->idle_wake_pending = wl83_idle_wake_pending;
     pi32->irq_opaque = s;
     pi32->vector_base = WL83_ISR_ENTRY;
     /* The ELF direct-boot clock starts at the SDK's 16 MHz system rate. */
@@ -454,6 +632,10 @@ void wl83_core_init(CPUState *cpu)
                           "wl83-core-ilat", 8);
     memory_region_add_subregion(get_system_memory(), WL83_ILAT_BASE + offset,
                                 &s->latch_iomem);
+    memory_region_init_io(&s->wake_iomem, NULL, &wl83_wake_ops, s,
+                          "wl83-core-iwkup", 4);
+    memory_region_add_subregion(get_system_memory(), WL83_IWKUP_NUM + offset,
+                                &s->wake_iomem);
     if (!offset) {
         /* The SDK polls both ICU banks even with one vCPU. */
         for (size_t i = 0; i < ARRAY_SIZE(s->icache); i++) {

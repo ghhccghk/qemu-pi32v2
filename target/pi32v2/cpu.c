@@ -115,8 +115,11 @@ static bool pi32v2_has_work(CPUState *cs)
 void HELPER(pi32v2_idle)(CPUArchState *env)
 {
     CPUState *cs = env_cpu(env);
+    PI32V2CPU *cpu = PI32V2_CPU(cs);
+    bool wake_pending = cpu->idle_wake_pending &&
+                        cpu->idle_wake_pending(cpu->irq_opaque);
 
-    if (!cs->singlestep_flags && !pi32v2_has_work(cs)) {
+    if (!cs->singlestep_flags && !wake_pending && !pi32v2_has_work(cs)) {
         cs->halted = true;
         cs->exception_index = EXCP_HLT;
         cpu_loop_exit(cs);

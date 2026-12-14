@@ -42,6 +42,7 @@ struct ArchCPU {
     CPUState parent_obj;
     CPUArchState env;
     int (*pending_irq)(void *opaque);
+    bool (*idle_wake_pending)(void *opaque);
     void *irq_opaque;
     uint32_t vector_base;
     int *lock_owner;
