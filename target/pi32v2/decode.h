@@ -240,6 +240,8 @@ typedef enum PI32V2Opcode {
     PI32V2_EXT_B_U_LD_HU_PAR,
     PI32V2_INSERT_LD_W_PAR,
     PI32V2_IFS_GE_RR,
+    PI32V2_UEXTRA_LD_BU_POST_PAR,
+    PI32V2_LD_HU_INDEX,
 } PI32V2Opcode;
 
 typedef struct PI32V2Insn {

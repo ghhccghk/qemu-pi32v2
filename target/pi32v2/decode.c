@@ -139,6 +139,8 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xe866, PI32V2_LOGIC_W_BIT_R, 4 },
     { 0xffff, 0xe868, PI32V2_ADD_W_R, 4 },
     { 0xfff0, 0xe1b0, PI32V2_UEXTRA, 4 },
+    { 0xfff0, 0xf1b0, PI32V2_UEXTRA_LD_BU_POST_PAR, 6 },
+    { 0xffff, 0xedd8, PI32V2_LD_HU_INDEX, 4 },
     { 0xffe0, 0xe160, PI32V2_AND_IMM, 4 },
     { 0xe0f8, 0x20b8, PI32V2_AND_IMM, 2 },
     { 0xe0f8, 0x2030, PI32V2_OR_BIT, 2 },
@@ -675,6 +677,13 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if (words[1] & 1) {
             insn.op = PI32V2_ST_B_INDEX;
         }
+        goto indexed_operands;
+    case PI32V2_LD_HU_INDEX:
+        if (words[1] & 7) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        insn.imm = (words[1] & 8) != 0;
     indexed_operands:
         insn.rd = words[1] >> 12;
         insn.rs = (words[1] >> 4) & 15;
@@ -1128,6 +1137,16 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rs = words[1] >> 12;
         insn.imm = (words[1] >> 7) & 31;
         insn.extra |= (words[1] >> 2) & 31;
+        break;
+    case PI32V2_UEXTRA_LD_BU_POST_PAR:
+        if ((words[2] & 0xff80) != 0x0700 || (words[1] & 3)) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        insn.rd = first & 15;
+        insn.rs = words[1] >> 12;
+        insn.imm = (words[1] >> 7) & 31;
+        insn.extra = ((uint32_t)words[2] << 16) | ((words[1] >> 2) & 31);
         break;
     case PI32V2_ST_W_IMM:
     case PI32V2_OR_W_IMM:

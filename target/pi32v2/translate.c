@@ -778,6 +778,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_W_INDEX:
     case PI32V2_LD_BU_INDEX:
     case PI32V2_LD_BS_INDEX:
+    case PI32V2_LD_HU_INDEX:
     case PI32V2_ST_B_INDEX:
     case PI32V2_ST_W_INDEX: {
         TCGv_i32 addr = tcg_temp_new_i32();
@@ -785,9 +786,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_shli_i32(addr, regs[insn.extra], insn.imm);
         tcg_gen_add_i32(addr, regs[insn.rs], addr);
         if (insn.op == PI32V2_LD_W_INDEX || insn.op == PI32V2_LD_BU_INDEX ||
-            insn.op == PI32V2_LD_BS_INDEX) {
+            insn.op == PI32V2_LD_BS_INDEX || insn.op == PI32V2_LD_HU_INDEX) {
             MemOp op = insn.op == PI32V2_LD_BU_INDEX ? MO_UB :
-                       insn.op == PI32V2_LD_BS_INDEX ? MO_SB : MO_LEUL;
+                       insn.op == PI32V2_LD_BS_INDEX ? MO_SB :
+                       insn.op == PI32V2_LD_HU_INDEX ? MO_LEUW : MO_LEUL;
 
             tcg_gen_qemu_ld_i32(regs[insn.rd], addr, 0, op);
         } else {
@@ -1151,13 +1153,23 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         goto set_nz;
     }
     case PI32V2_UEXTRA:
+    case PI32V2_UEXTRA_LD_BU_POST_PAR:
     case PI32V2_SEXTRA: {
-        unsigned width = MIN(insn.extra, 32 - insn.imm);
+        unsigned field_width = insn.extra & 31;
+        unsigned width = MIN(field_width, 32 - insn.imm);
+        TCGv_i32 src = regs[insn.rs];
 
-        if (width && width == insn.extra && insn.op == PI32V2_SEXTRA) {
-            tcg_gen_sextract_i32(regs[insn.rd], regs[insn.rs], insn.imm, width);
+        if (insn.op == PI32V2_UEXTRA_LD_BU_POST_PAR) {
+            PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
+
+            src = tcg_temp_new_i32();
+            tcg_gen_mov_i32(src, regs[insn.rs]);
+            gen_load_post(load, MO_UB);
+        }
+        if (width && width == field_width && insn.op == PI32V2_SEXTRA) {
+            tcg_gen_sextract_i32(regs[insn.rd], src, insn.imm, width);
         } else if (width) {
-            tcg_gen_extract_i32(regs[insn.rd], regs[insn.rs], insn.imm, width);
+            tcg_gen_extract_i32(regs[insn.rd], src, insn.imm, width);
         } else {
             tcg_gen_movi_i32(regs[insn.rd], 0);
         }
