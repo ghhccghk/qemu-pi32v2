@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
 #include "qemu/log.h"
@@ -56,6 +57,8 @@ typedef struct WL83CorePMU {
 struct WL83ELFMachineState {
     MachineState parent_obj;
     WL83MCLRState mclr;
+    uint32_t efuse_pages[2];
+    bool efuse_configured;
     WL83HandoffRegister sdtap_con;
     WL83HandoffRegister sfctz_con;
     WL83HandoffRegister sfctz_ndec_sadr;
@@ -392,7 +395,7 @@ static void wl83_elf_init(MachineState *machine)
                   wl83_elf_regions[WL83_CODE].size,
                   WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size);
     wl83_crc_init();
-    wl83_p33_init(s->mclr);
+    wl83_p33_init(s->mclr, s->efuse_configured ? s->efuse_pages : NULL);
     wl83_clock_init();
     memory_region_init_io(&s->rand64, OBJECT(s), &wl83_rand64_ops, s,
                           "wl83-rand64", 8);
@@ -451,6 +454,38 @@ static void wl83_elf_set_mclr(Object *obj, const char *value, Error **errp)
     }
 }
 
+static char *wl83_elf_get_efuse_pages(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->efuse_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("0x%08" PRIx32 ":0x%08" PRIx32,
+                           s->efuse_pages[0], s->efuse_pages[1]);
+}
+
+static void wl83_elf_set_efuse_pages(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    uint64_t page0, page1;
+    const char *sep;
+
+    if (g_str_equal(value, "unset")) {
+        s->efuse_configured = false;
+        return;
+    }
+    if (qemu_strtou64(value, &sep, 0, &page0) || *sep != ':' ||
+        qemu_strtou64(sep + 1, NULL, 0, &page1) ||
+        page0 > UINT32_MAX || page1 > UINT32_MAX) {
+        error_setg(errp, "efuse-pages must be PAGE0:PAGE1 (32-bit values) or unset");
+        return;
+    }
+    s->efuse_pages[0] = page0;
+    s->efuse_pages[1] = page1;
+    s->efuse_configured = true;
+}
+
 static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -466,6 +501,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_mclr);
     object_class_property_set_description(oc, "mclr",
         "Initial P33 MCLR state for ELF direct boot (on, off or unset)");
+    object_class_property_add_str(oc, "efuse-pages", wl83_elf_get_efuse_pages,
+                                  wl83_elf_set_efuse_pages);
+    object_class_property_set_description(oc, "efuse-pages",
+        "Test values for two read-only eFuse pages (PAGE0:PAGE1 or unset)");
 }
 
 static const TypeInfo wl83_elf_machine_type = {

@@ -47,6 +47,10 @@ enum {
     P33_PR_PWR = 0xa0,
     P33_PR_PWR_MCLR = BIT(3),
     P33_CLK_CON0 = 0xa6,
+    P33_EFUSE_CON0 = 0xb0,
+    P33_EFUSE_CON1 = 0xb1,
+    P33_EFUSE_CON2 = 0xb2,
+    P33_EFUSE_RDAT = 0xb3,
     P33_PORT_SEL0 = 0xc0,
     P33_PORT_SEL11 = 0xcb,
     P33_WKUP_FLT_EN0 = 0xe0,
@@ -90,6 +94,9 @@ typedef struct WL83P33 {
     uint8_t wvdd_auto[2], rtc_adc_con, rtc_osl_con;
     uint8_t lrc_con[2], pmu_con0, pmu_con4, lp_prp[2], lp_tmr0_con, clk_con0;
     uint8_t vlvd_con, pcnt_con;
+    uint8_t efuse_con[3];
+    uint32_t efuse_pages[2];
+    bool efuse_configured;
     uint8_t wkup_ie[2][2], wkup_pending[2][2];
     uint8_t port_sel[P33_PORT_SEL11 - P33_PORT_SEL0 + 1];
     uint8_t wkup_flt_en[2];
@@ -174,6 +181,8 @@ static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
         return &s->pr_pwr;
     case P33_CLK_CON0:
         return &s->clk_con0;
+    case P33_EFUSE_CON0 ... P33_EFUSE_CON2:
+        return &s->efuse_con[s->address - P33_EFUSE_CON0];
     case P33_PORT_SEL0 ... P33_PORT_SEL11:
         return &s->port_sel[s->address - P33_PORT_SEL0];
     case P33_WKUP_FLT_EN0:
@@ -211,6 +220,23 @@ static bool wl83_p33_transfer(WL83P33 *s, bool rtc)
         s->address = s->dat;
         break;
     case 2:
+        if (!rtc && s->address == P33_EFUSE_RDAT) {
+            unsigned page = s->efuse_con[0] >> 6;
+            unsigned byte = extract32(s->efuse_con[1], 2, 2);
+
+            if (!s->efuse_configured) {
+                qemu_log_mask(LOG_UNIMP,
+                              "wl83-p33: set efuse-pages=PAGE0:PAGE1\n");
+                return false;
+            }
+            if (s->command != P33_READ || page >= ARRAY_SIZE(s->efuse_pages) ||
+                (s->efuse_con[1] & ~0x0c) != 0x82 ||
+                (s->efuse_con[2] & 0x30)) {
+                return false;
+            }
+            s->dat = s->efuse_pages[page] >> (byte * 8);
+            break;
+        }
         if (!rtc && (s->address == P33_WKUP_P_CPND0 ||
                      s->address == P33_WKUP_N_CPND0 ||
                      s->address == P33_WKUP_P_CPND1 ||
@@ -337,6 +363,7 @@ static void wl83_p33_reset(void *opaque)
     s->clk_con0 = 0;
     s->vlvd_con = 0;
     s->pcnt_con = 0;
+    memset(s->efuse_con, 0, sizeof(s->efuse_con));
     memset(s->wkup_ie, 0, sizeof(s->wkup_ie));
     memset(s->port_sel, 0, sizeof(s->port_sel));
     memset(s->wkup_flt_en, 0, sizeof(s->wkup_flt_en));
@@ -347,11 +374,15 @@ static void wl83_p33_reset(void *opaque)
     s->pr_pwr = s->initial_mclr == WL83_MCLR_ON ? P33_PR_PWR_MCLR : 0;
 }
 
-void wl83_p33_init(WL83MCLRState mclr)
+void wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages)
 {
     WL83P33 *s = g_new0(WL83P33, 1);
 
     s->initial_mclr = mclr;
+    if (efuse_pages) {
+        memcpy(s->efuse_pages, efuse_pages, sizeof(s->efuse_pages));
+        s->efuse_configured = true;
+    }
     memory_region_init_io(&s->iomem, NULL, &wl83_p33_ops, s, "wl83-p33", 12);
     memory_region_add_subregion(get_system_memory(), P33_BASE, &s->iomem);
     qemu_register_reset(wl83_p33_reset, s);
