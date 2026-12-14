@@ -77,6 +77,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xec80, PI32V2_BLE_RR, 4 },
     { 0xfff0, 0xee80, PI32V2_BLES_RR, 4 },
     { 0xfff0, 0xed80, PI32V2_BLTS_RR, 4 },
+    { 0xfff0, 0xed00, PI32V2_BGES_RR, 4 },
     { 0xffff, 0xff40, PI32V2_BEQ_RR, 6 },
     { 0xffff, 0xff42, PI32V2_BGE_RR, 6 },
     { 0xffff, 0xff48, PI32V2_BGT_RR, 6 },
@@ -794,10 +795,14 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_EXT_L_U_ST_SP_PAR:
     case PI32V2_EXT_L_U_LD_HU_PAR:
     case PI32V2_EXT_B_U_LD_BU_PAR:
+    case PI32V2_EXT_B_U_LD_HU_PAR:
     case PI32V2_OR_RR_ST_SP_PAR:
         if (insn.op == PI32V2_EXT_B_U_ST_SP_PAR &&
             (words[1] & 0xe088) == 0x4008) {
             insn.op = PI32V2_EXT_B_U_LD_BU_PAR;
+        } else if (insn.op == PI32V2_EXT_B_U_ST_SP_PAR &&
+                   (words[1] & 0xe088) == 0x6008) {
+            insn.op = PI32V2_EXT_B_U_LD_HU_PAR;
         } else if (insn.op == PI32V2_EXT_L_U_ST_SP_PAR &&
                    (words[1] & 0xe088) == 0x6008) {
             insn.op = PI32V2_EXT_L_U_LD_HU_PAR;
@@ -922,6 +927,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BLE_RR:
     case PI32V2_BLES_RR:
     case PI32V2_BLTS_RR:
+    case PI32V2_BGES_RR:
     case PI32V2_BGT_RR:
         if (encoding->length == 6) {
             if (words[1] & 0x80) {
@@ -1098,7 +1104,10 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         }
         break;
     case PI32V2_INSERT_LD_BU_PAR:
-        if ((words[2] & 0xe088) != 0x4008) {
+    case PI32V2_INSERT_LD_W_PAR:
+        if ((words[2] & 0xe088) == 0x6000) {
+            insn.op = PI32V2_INSERT_LD_W_PAR;
+        } else if ((words[2] & 0xe088) != 0x4008) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }

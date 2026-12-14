@@ -595,16 +595,18 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_INSERT:
+    case PI32V2_INSERT_LD_W_PAR:
     case PI32V2_INSERT_LD_BU_PAR: {
         TCGv_i32 dst = regs[insn.rd];
         unsigned width = MIN(insn.extra & 31, 32 - insn.imm);
         TCGv_i32 loaded = NULL;
         PI32V2Insn load;
 
-        if (insn.op == PI32V2_INSERT_LD_BU_PAR) {
+        if (insn.op != PI32V2_INSERT) {
             load = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
             loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, gen_address(load), 0, MO_UB);
+            tcg_gen_qemu_ld_i32(loaded, gen_address(load), 0,
+                                load.op == PI32V2_LD_W ? MO_LEUL : MO_UB);
         }
         if (width) {
             tcg_gen_deposit_i32(dst, dst, regs[insn.rs], insn.imm, width);
@@ -1002,6 +1004,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_OR_IMM_LD_W_PAR:
     case PI32V2_OR_RR_LD_BU_PAR:
     case PI32V2_EXT_L_U_LD_HU_PAR:
+    case PI32V2_EXT_B_U_LD_HU_PAR:
     case PI32V2_EXT_B_U_LD_BU_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 extended = tcg_temp_new_i32();
@@ -1270,6 +1273,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BLE_RR:
     case PI32V2_BLES_RR:
     case PI32V2_BLTS_RR:
+    case PI32V2_BGES_RR:
     case PI32V2_BGT_RR:
     case PI32V2_BEQZ:
     case PI32V2_BNEZ:
@@ -1318,6 +1322,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         case PI32V2_BLE_RR:
         case PI32V2_BLES_RR:
         case PI32V2_BLTS_RR:
+        case PI32V2_BGES_RR:
         case PI32V2_BGT_RR:
             compare = regs[insn.rs];
             value = regs[insn.rd];
@@ -1326,7 +1331,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                    insn.op == PI32V2_BLT_RR ? TCG_COND_LTU :
                    insn.op == PI32V2_BLE_RR ? TCG_COND_LEU :
                    insn.op == PI32V2_BLES_RR ? TCG_COND_LE :
-                   insn.op == PI32V2_BLTS_RR ? TCG_COND_LT : TCG_COND_GTU;
+                   insn.op == PI32V2_BLTS_RR ? TCG_COND_LT :
+                   insn.op == PI32V2_BGES_RR ? TCG_COND_GE : TCG_COND_GTU;
             break;
         case PI32V2_BGT_S10:
             cond = TCG_COND_GT;
