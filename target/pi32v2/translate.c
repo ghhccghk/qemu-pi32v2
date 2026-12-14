@@ -411,7 +411,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_mov_i32(regs[insn.rd], moved);
         break;
     }
-    case PI32V2_LI_S16_MEM_PAR: {
+    case PI32V2_LI_S16_MEM_PAR:
+    case PI32V2_LI_MODIMM_MEM_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
                         gen_stack_address(mem.imm) : gen_address(mem);
@@ -423,7 +424,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         } else if (mem.op == PI32V2_LD_BU) {
             tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_UB);
         } else {
-            MemOp op = mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL;
+            MemOp op = mem.op == PI32V2_ST_B ? MO_UB :
+                       mem.op == PI32V2_ST_H ? MO_LEUW : MO_LEUL;
 
             tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, op);
         }
@@ -740,6 +742,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_qemu_st_i32(regs[insn.rd], gen_address(insn), 0, MO_LEUL);
         break;
     case PI32V2_LD_W_PRE:
+    case PI32V2_LD_HU_PRE:
     case PI32V2_ST_W_PRE:
     case PI32V2_LD_W_PRE_REG:
     case PI32V2_ST_W_PRE_REG: {
@@ -750,10 +753,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         } else {
             tcg_gen_addi_i32(addr, regs[insn.rs], insn.imm);
         }
-        if (insn.op == PI32V2_LD_W_PRE_REG || insn.op == PI32V2_LD_W_PRE) {
+        if (insn.op == PI32V2_LD_W_PRE_REG || insn.op == PI32V2_LD_W_PRE ||
+            insn.op == PI32V2_LD_HU_PRE) {
             TCGv_i32 loaded = tcg_temp_new_i32();
+            MemOp op = insn.op == PI32V2_LD_HU_PRE ? MO_LEUW : MO_LEUL;
 
-            tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            tcg_gen_qemu_ld_i32(loaded, addr, 0, op);
             tcg_gen_mov_i32(regs[insn.rs], addr);
             tcg_gen_mov_i32(regs[insn.rd], loaded);
             break;
@@ -1238,17 +1243,6 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_andi_i32(flags, flags, PI32V2_FLAG_C | PI32V2_FLAG_V);
         tcg_gen_or_i32(flags, flags, nz);
         break;
-    case PI32V2_LI_LD_W_PAR: {
-        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
-        TCGv_i32 value = tcg_temp_new_i32();
-
-        tcg_gen_qemu_ld_i32(value, gen_address(load), 0, MO_LEUL);
-        tcg_gen_movi_i32(regs[insn.rd], insn.imm);
-        if (load.rd != insn.rd) {
-            tcg_gen_mov_i32(regs[load.rd], value);
-        }
-        break;
-    }
     case PI32V2_FADD:
     case PI32V2_FDIV:
     case PI32V2_UTOF:

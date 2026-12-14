@@ -25,7 +25,7 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xe194, PI32V2_LOGIC_BIT_RRR, 4 },
     { 0xfff0, 0xffc0, PI32V2_LI_U32, 6 },
     { 0xffff, 0xe060, PI32V2_LI_U32, 4 },
-    { 0xffff, 0xf060, PI32V2_LI_LD_W_PAR, 6 },
+    { 0xffff, 0xf060, PI32V2_LI_MODIMM_MEM_PAR, 6 },
     { 0xffff, 0xe53f, PI32V2_FADD, 4 },
     { 0xffff, 0xf53f, PI32V2_FADD, 6 },
     { 0xe088, 0x4000, PI32V2_BEQZ, 2 },
@@ -45,6 +45,7 @@ static const struct PI32V2Encoding {
     { 0xe088, 0x6008, PI32V2_LD_HU, 2 },
     { 0xe088, 0x6088, PI32V2_ST_H, 2 },
     { 0xfffc, 0xed50, PI32V2_LD_HU, 4 },
+    { 0xfffc, 0xed58, PI32V2_LD_HU_PRE, 4 },
     { 0xfff8, 0xec50, PI32V2_LD_D, 4 },
     { 0xe0c0, 0x2040, PI32V2_LI_U32, 2 },
     { 0xe0f8, 0x2010, PI32V2_LI_U32, 2 },
@@ -53,6 +54,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0x0470, PI32V2_PUSH_RETS, 2 },
     { 0xfff0, 0x0460, PI32V2_PUSH_REGS, 2 },
     { 0xfff0, 0x0450, PI32V2_POP_PC, 2 },
+    { 0xfff0, 0x0440, PI32V2_POP_REGMASK, 2 },
     { 0xfff0, 0x0430, PI32V2_POP_RETS_REGS, 2 },
     { 0xe088, 0xa080, PI32V2_LSR, 2 },
     { 0xfff0, 0xe1a0, PI32V2_INSERT, 4 },
@@ -319,8 +321,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.imm = words[2];
         }
         break;
-    case PI32V2_LI_LD_W_PAR:
-        if ((words[2] & 0xe088) != 0x6000) {
+    case PI32V2_LI_MODIMM_MEM_PAR:
+        if ((words[2] & 0xe088) != 0x6000 &&
+            (words[2] & 0xe088) != 0x6088) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
@@ -380,6 +383,13 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         }
         break;
     case PI32V2_POP_REGMASK:
+        if (encoding->length == 2) {
+            low = first & 15;
+            insn.extra = low < 4 ? 0xfu ^ ((1u << low) - 1)
+                                 : (2u << low) - 16;
+            break;
+        }
+        /* fall through */
     case PI32V2_PUSH_REGMASK:
         insn.extra = words[1];
         break;
@@ -1182,8 +1192,15 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_LD_HU:
     case PI32V2_ST_H:
+    case PI32V2_LD_HU_PRE:
         if (encoding->length == 4) {
-            insn.op = (words[1] & 1) ? PI32V2_ST_H : PI32V2_LD_HU;
+            if (words[1] & 1) {
+                if (insn.op == PI32V2_LD_HU_PRE) {
+                    insn.op = PI32V2_ILLEGAL;
+                    break;
+                }
+                insn.op = PI32V2_ST_H;
+            }
             insn.rd = words[1] >> 12;
             insn.rs = (words[1] >> 4) & 15;
             insn.imm = signed_field(((first & 3) << 7) |
