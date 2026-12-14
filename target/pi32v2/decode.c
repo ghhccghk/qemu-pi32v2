@@ -25,6 +25,9 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xe194, PI32V2_LOGIC_BIT_RRR, 4 },
     { 0xfff0, 0xffc0, PI32V2_LI_U32, 6 },
     { 0xffff, 0xe060, PI32V2_LI_U32, 4 },
+    { 0xffff, 0xf060, PI32V2_LI_LD_W_PAR, 6 },
+    { 0xffff, 0xe53f, PI32V2_FADD, 4 },
+    { 0xffff, 0xf53f, PI32V2_FADD, 6 },
     { 0xe088, 0x4000, PI32V2_BEQZ, 2 },
     { 0xe00c, 0x8004, PI32V2_GOTO_S, 2 },
     { 0xe08f, 0x8001, PI32V2_CALL_S, 2 },
@@ -286,6 +289,39 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     }
     insn.op = encoding->op;
     switch (insn.op) {
+    case PI32V2_FADD:
+    case PI32V2_FDIV:
+    case PI32V2_UTOF:
+    case PI32V2_FTOU_TRUNC:
+        insn.rd = words[1] >> 12;
+        if ((words[1] & 0xff) == 0x9f || (words[1] & 0xff) == 0x5f) {
+            insn.op = (words[1] & 0xff) == 0x9f ? PI32V2_UTOF : PI32V2_FTOU_TRUNC;
+            insn.rs = (words[1] >> 8) & 15;
+        } else if ((words[1] & 15) == 0 || (words[1] & 15) == 3) {
+            insn.op = (words[1] & 15) == 0 ? PI32V2_FADD : PI32V2_FDIV;
+            insn.rs = (words[1] >> 4) & 15;
+            insn.extra = (words[1] >> 8) & 15;
+        } else {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        if (encoding->length == 6) {
+            if ((words[2] & 0xe0d0) != 0x2000) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            insn.imm = words[2];
+        }
+        break;
+    case PI32V2_LI_LD_W_PAR:
+        if ((words[2] & 0xe088) != 0x6000) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        insn.rd = words[1] >> 12;
+        insn.imm = modified_immediate(words[1] & 0xfff);
+        insn.extra = words[2];
+        break;
     case PI32V2_DIV_U_PAIR:
         if (words[1] & 0x101f) {
             insn.op = PI32V2_ILLEGAL;
@@ -700,6 +736,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if ((words[2] & 0xe088) != 0x4088 &&
             (words[2] & 0xe088) != 0x6080 &&
             (words[2] & 0xe0d0) != 0x2080 &&
+            (words[2] & 0xe088) != 0x6008 &&
             !((words[2] & 0xe088) == 0x6000 &&
               (words[2] & 7) != (first & 15))) {
             insn.op = PI32V2_ILLEGAL;

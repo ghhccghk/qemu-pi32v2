@@ -11,6 +11,7 @@
 #include "exec/helper-proto.h"
 #include "exec/page-protection.h"
 #include "exec/target_page.h"
+#include "fpu/softfloat.h"
 #include "gdbstub/helpers.h"
 #include "hw/core/sysemu-cpu-ops.h"
 #include "system/memory.h"
@@ -110,6 +111,30 @@ static bool pi32v2_has_work(CPUState *cs)
 
     return (cs->interrupt_request & CPU_INTERRUPT_HARD) &&
            (env->icfg & PI32V2_ICFG_GATES) == PI32V2_ICFG_GATES && !env->in_irq;
+}
+
+uint32_t HELPER(pi32v2_fp32)(uint32_t op, uint32_t left, uint32_t right)
+{
+    float_status status = { 0 };
+    float32 result;
+
+    set_float_default_nan_pattern(0x41, &status);
+    set_default_nan_mode(true, &status);
+    switch (op) {
+    case PI32V2_UTOF:
+        return uint32_to_float32(left, &status);
+    case PI32V2_FTOU_TRUNC:
+        return left >> 31 ? 0 : float32_to_uint32_round_to_zero(left, &status);
+    case PI32V2_FADD:
+        result = float32_add(left, right, &status);
+        break;
+    case PI32V2_FDIV:
+        result = float32_div(left, right, &status);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+    return float32_is_any_nan(result) ? 0x7f800001 : result;
 }
 
 void HELPER(pi32v2_idle)(CPUArchState *env)

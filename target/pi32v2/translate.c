@@ -415,6 +415,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 
         if (mem.op == PI32V2_LD_W) {
             tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_LEUL);
+        } else if (mem.op == PI32V2_LD_HU) {
+            tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_LEUW);
         } else {
             MemOp op = mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL;
 
@@ -1197,6 +1199,36 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_andi_i32(flags, flags, PI32V2_FLAG_C | PI32V2_FLAG_V);
         tcg_gen_or_i32(flags, flags, nz);
         break;
+    case PI32V2_LI_LD_W_PAR: {
+        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
+        TCGv_i32 value = tcg_temp_new_i32();
+
+        tcg_gen_qemu_ld_i32(value, gen_address(load), 0, MO_LEUL);
+        tcg_gen_movi_i32(regs[insn.rd], insn.imm);
+        if (load.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[load.rd], value);
+        }
+        break;
+    }
+    case PI32V2_FADD:
+    case PI32V2_FDIV:
+    case PI32V2_UTOF:
+    case PI32V2_FTOU_TRUNC: {
+        TCGv_i32 loaded = NULL;
+        PI32V2Insn load;
+
+        if (insn.imm) {
+            load = pi32v2_decode((uint16_t[3]){ insn.imm });
+            loaded = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(loaded, gen_stack_address(load.imm), 0, MO_LEUL);
+        }
+        gen_helper_pi32v2_fp32(regs[insn.rd], tcg_constant_i32(insn.op),
+                              regs[insn.rs], regs[insn.extra]);
+        if (loaded && load.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[load.rd], loaded);
+        }
+        break;
+    }
     case PI32V2_LI_U32:
     case PI32V2_LI_S16:
         tcg_gen_movi_i32(regs[insn.rd], insn.imm);
