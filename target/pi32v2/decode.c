@@ -740,7 +740,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             (words[2] & 0xe088) != 0x6080 &&
             (words[2] & 0xe0d0) != 0x2080 &&
             (words[2] & 0xe088) != 0x6008 &&
-            !((words[2] & 0xe088) == 0x6000 &&
+            !(((words[2] & 0xe088) == 0x6000 ||
+               (words[2] & 0xe088) == 0x4008) &&
               (words[2] & 7) != (first & 15))) {
             insn.op = PI32V2_ILLEGAL;
             break;

@@ -417,6 +417,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_LEUL);
         } else if (mem.op == PI32V2_LD_HU) {
             tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_LEUW);
+        } else if (mem.op == PI32V2_LD_BU) {
+            tcg_gen_qemu_ld_i32(regs[mem.rd], addr, 0, MO_UB);
         } else {
             MemOp op = mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL;
 
