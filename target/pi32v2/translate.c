@@ -265,6 +265,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IF_GE_MODIMM:
     case PI32V2_IFS_LE_S12:
     case PI32V2_IF_GE_RR:
+    case PI32V2_IFS_GE_RR:
     case PI32V2_IF_LT_RR:
     case PI32V2_IF_GT_RR:
     case PI32V2_IF_LE_RR:
@@ -280,7 +281,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         unsigned then_units = has_else_field ?
                               (insn.extra >> PI32V2_IF_ELSE_BITS) + 1 : insn.extra;
         unsigned else_units = has_else_field ? insn.extra & else_mask : 0;
-        TCGCond cond = insn.op == PI32V2_IFS_GE_S12 ? TCG_COND_GE :
+        TCGCond cond = (insn.op == PI32V2_IFS_GE_S12 ||
+                        insn.op == PI32V2_IFS_GE_RR) ? TCG_COND_GE :
                        insn.op == PI32V2_IFS_LE_S12 ? TCG_COND_LE :
                        (insn.op == PI32V2_IF_LE_U12 ||
                         insn.op == PI32V2_IF_LE_MODIMM ||
@@ -303,7 +305,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         if (remaining) {
             goto unsupported;
         }
-        if (insn.op == PI32V2_IF_GE_RR || insn.op == PI32V2_IF_LT_RR ||
+        if (insn.op == PI32V2_IF_GE_RR || insn.op == PI32V2_IFS_GE_RR ||
+            insn.op == PI32V2_IF_LT_RR ||
             insn.op == PI32V2_IF_GT_RR || insn.op == PI32V2_IF_NE_RR ||
             insn.op == PI32V2_IF_EQ_RR || insn.op == PI32V2_IF_LE_RR) {
             compare = regs[insn.rd];
