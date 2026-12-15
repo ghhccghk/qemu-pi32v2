@@ -183,6 +183,7 @@ static const struct PI32V2Encoding {
     { 0xfff1, 0xd480, PI32V2_ZERO_PAIR_ST_W_PAR, 4 },
     { 0xff00, 0x1b00, PI32V2_MUL_RR, 2 },
     { 0xffff, 0xe0b4, PI32V2_ADD_RRR, 4 },
+    { 0xffff, 0xf0b4, PI32V2_ADD_RRR_LD_W_PAR, 6 },
     { 0xfe00, 0x1c00, PI32V2_ADD_RRR, 2 },
     { 0xfe00, 0x1e00, PI32V2_SUB_RRR, 2 },
     { 0xff88, 0x1a00, PI32V2_LSL_RRR, 2 },
@@ -425,6 +426,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LSR_RRR:
     case PI32V2_LSL_RRR:
     case PI32V2_LSL_LD_W_PAR:
+    case PI32V2_ADD_RRR_LD_W_PAR:
         if (encoding->length == 2) {
             insn.rd = insn.rs = first & 7;
             insn.extra = mid;
@@ -449,12 +451,18 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rd = words[1] >> 12;
         insn.rs = (words[1] >> 4) & 15;
         insn.extra = (words[1] >> 8) & 15;
-        if (insn.op == PI32V2_LSL_LD_W_PAR) {
+        if (insn.op == PI32V2_LSL_LD_W_PAR ||
+            insn.op == PI32V2_ADD_RRR_LD_W_PAR) {
             if ((words[2] & 0xe088) != 0x6000) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
-            insn.imm = words[2];
+            if (insn.op == PI32V2_ADD_RRR_LD_W_PAR) {
+                insn.imm = insn.extra;
+                insn.extra = words[2];
+            } else {
+                insn.imm = words[2];
+            }
         }
         break;
     case PI32V2_SUB_MEM_W_PAR:

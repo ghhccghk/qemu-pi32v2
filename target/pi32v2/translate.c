@@ -909,13 +909,14 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         gen_add_sub(regs[insn.rd], regs[insn.rs], regs[insn.extra],
                     insn.op == PI32V2_SUB_RRR);
         break;
+    case PI32V2_ADD_RRR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_HU_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 value = tcg_temp_new_i32();
 
         tcg_gen_qemu_ld_i32(value, gen_address(load), 0,
-                           insn.op == PI32V2_ADD_RR_LD_W_PAR ? MO_LEUL : MO_LEUW);
+                           insn.op == PI32V2_ADD_RR_LD_HU_PAR ? MO_LEUW : MO_LEUL);
         gen_add(regs[insn.rd], regs[insn.rs], regs[insn.imm]);
         if (load.rd != insn.rd) {
             tcg_gen_mov_i32(regs[load.rd], value);
