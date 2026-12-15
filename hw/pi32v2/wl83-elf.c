@@ -98,6 +98,7 @@ struct WL83ELFMachineState {
     CPUState *secondary;
     uint32_t boot_info_addr;
     uint32_t cpu1_ssp;
+    uint32_t xip_entry;
     int lock_owner;
 };
 
@@ -430,10 +431,11 @@ static void wl83_elf_init(MachineState *machine)
     ssize_t size;
 
     if (!path) {
-        error_report("wl83-elf requires -kernel with a WL83 ELF executable");
+        error_report("wl83-elf requires -kernel with a WL83 ELF executable "
+                     "or a raw XIP image when xip-entry is set");
         exit(EXIT_FAILURE);
     }
-    if (!wl83_elf_check(path, &error_fatal)) {
+    if (!s->xip_entry && !wl83_elf_check(path, &error_fatal)) {
         return;
     }
     if (s->cpu1_ssp && machine->smp.cpus < 2) {
@@ -462,11 +464,23 @@ static void wl83_elf_init(MachineState *machine)
                                         dma);
         }
     }
-    size = load_elf(path, NULL, NULL, NULL, &boot->entry, NULL, NULL, NULL,
-                    ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
-    if (size <= 0) {
-        error_report("Cannot load %s: %s", path, load_elf_strerror(size));
-        exit(EXIT_FAILURE);
+    if (s->xip_entry) {
+        const struct WL83ELFRegion *code = &wl83_elf_regions[WL83_CODE];
+
+        size = load_image_targphys(path, code->base, code->size, &error_fatal);
+        if (size < 2 || s->xip_entry - code->base > size - 2) {
+            error_report("wl83-elf: xip-entry %#x is outside the raw XIP image",
+                         s->xip_entry);
+            exit(EXIT_FAILURE);
+        }
+        boot->entry = s->xip_entry;
+    } else {
+        size = load_elf(path, NULL, NULL, NULL, &boot->entry, NULL, NULL, NULL,
+                        ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
+        if (size <= 0) {
+            error_report("Cannot load %s: %s", path, load_elf_strerror(size));
+            exit(EXIT_FAILURE);
+        }
     }
     if (machine->firmware) {
         MemoryRegion *rom = g_new0(MemoryRegion, 1);
@@ -671,6 +685,28 @@ static void wl83_elf_set_boot_handoff(Object *obj, const char *value,
     s->cpu1_ssp = ssp;
 }
 
+static char *wl83_elf_get_xip_entry(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    return g_strdup_printf("0x%08x", s->xip_entry);
+}
+
+static void wl83_elf_set_xip_entry(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const struct WL83ELFRegion *code = &wl83_elf_regions[WL83_CODE];
+    uint64_t entry;
+
+    if (parse_uint_full(value, 0, &entry) || (entry & 1) ||
+        (entry && (entry < code->base || entry >= code->base + code->size))) {
+        error_setg(errp, "xip-entry requires 0 or a halfword-aligned address "
+                   "in the WL83 XIP window");
+        return;
+    }
+    s->xip_entry = entry;
+}
+
 static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -699,6 +735,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_boot_handoff);
     object_class_property_set_description(oc, "boot-handoff",
         "Direct boot input for CPU0 R0 and CPU1 SSP (BOOT_INFO:CPU1_SSP)");
+    object_class_property_add_str(oc, "xip-entry", wl83_elf_get_xip_entry,
+                                  wl83_elf_set_xip_entry);
+    object_class_property_set_description(oc, "xip-entry",
+        "Entry address for a raw -kernel image mapped at 0x08000000 (0 for ELF)");
 }
 
 static const TypeInfo wl83_elf_machine_type = {
