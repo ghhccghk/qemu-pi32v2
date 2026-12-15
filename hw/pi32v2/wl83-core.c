@@ -25,6 +25,7 @@
 #define WL83_IRQ_TICK 3
 #define WL83_IRQ_TIMER0 4
 #define WL83_IRQ_TIMER1 5
+#define WL83_IRQ_UART1 8
 #define WL83_IRQ_SARADC 15
 #define WL83_IRQ_SOFT0 120
 #define WL83_ICACHE_BASE 0x00ffe400
@@ -79,6 +80,7 @@ typedef struct WL83Core {
     bool tick_pending;
     bool timer0_pending;
     bool timer1_pending;
+    bool uart1_pending;
     bool saradc_pending;
     uint32_t wake_irq;
     uint32_t icfg[32];
@@ -184,6 +186,7 @@ static int wl83_pending_irq(void *opaque)
     unsigned priority = 0;
     unsigned tick_config = extract32(s->icfg[0], WL83_IRQ_TICK * 4, 4);
     unsigned timer1_config = extract32(s->icfg[0], WL83_IRQ_TIMER1 * 4, 4);
+    unsigned uart1_config = extract32(s->icfg[1], (WL83_IRQ_UART1 % 8) * 4, 4);
     unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
 
     if (s->tick_pending && (tick_config & 1)) {
@@ -194,6 +197,11 @@ static int wl83_pending_irq(void *opaque)
         (selected < 0 || (timer1_config >> 1) > priority)) {
         selected = WL83_IRQ_TIMER1;
         priority = timer1_config >> 1;
+    }
+    if (s->uart1_pending && (uart1_config & 1) &&
+        (selected < 0 || (uart1_config >> 1) > priority)) {
+        selected = WL83_IRQ_UART1;
+        priority = uart1_config >> 1;
     }
     if (s->saradc_pending && (saradc_config & 1) &&
         (selected < 0 || (saradc_config >> 1) > priority)) {
@@ -234,6 +242,14 @@ void wl83_core_set_saradc_irq(CPUState *cpu, bool level)
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
     s->saradc_pending = level;
+    wl83_irq_update(s);
+}
+
+void wl83_core_set_uart1_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->uart1_pending = level;
     wl83_irq_update(s);
 }
 
@@ -766,6 +782,7 @@ static void wl83_core_reset(void *opaque)
     s->tick_pending = false;
     s->timer0_pending = false;
     s->timer1_pending = false;
+    s->uart1_pending = false;
     s->saradc_pending = false;
     s->wake_irq = 0;
     memset(s->icfg, 0, sizeof(s->icfg));

@@ -4,5 +4,6 @@
 
 void wl83_core_init(CPUState *cpu);
 void wl83_core_set_saradc_irq(CPUState *cpu, bool level);
+void wl83_core_set_uart1_irq(CPUState *cpu, bool level);
 
 #endif

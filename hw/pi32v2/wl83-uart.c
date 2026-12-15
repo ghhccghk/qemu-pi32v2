@@ -7,24 +7,74 @@
 #include "system/memory.h"
 #include "system/reset.h"
 #include "system/system.h"
+#include "wl83-core.h"
 #include "wl83-uart.h"
 
 enum {
     WL83_UART0_BASE = 0x00fc1800,
+    WL83_UART1_BASE = 0x00fc1900,
     UART_CON0 = 0x00,
+    UART_CON1 = 0x04,
+    UART_CON2 = 0x08,
     UART_BAUD = 0x0c,
     UART_BUF = 0x10,
     UART_TX_ENABLE = 1 << 0,
+    UART_RX_ENABLE = 1 << 1,
+    UART_RX_IRQ_ENABLE = 1 << 3,
+    UART_RX_CLEAR = 1 << 12,
     UART_TX_CLEAR = 1 << 13,
+    UART_RX_PENDING = 1 << 14,
     UART_TX_PENDING = 1 << 15,
+    UART_RX_DIRECT = 1 << 5,
 };
 
 typedef struct WL83UART {
     MemoryRegion iomem;
     CharFrontend chr;
+    CPUState *irq_cpu;
+    hwaddr base;
     uint16_t con0;
+    uint16_t con1;
     uint16_t baud;
+    uint8_t rx_byte;
+    bool rx_full;
 } WL83UART;
+
+static void wl83_uart_update_irq(WL83UART *s)
+{
+    const uint16_t active = UART_RX_ENABLE | UART_RX_IRQ_ENABLE |
+                            UART_RX_PENDING;
+
+    if (s->irq_cpu) {
+        wl83_core_set_uart1_irq(s->irq_cpu, (s->con0 & active) == active);
+    }
+}
+
+static int wl83_uart_can_receive(void *opaque)
+{
+    WL83UART *s = opaque;
+
+    /* The guest acknowledges the interrupt before reading the latched byte. */
+    return (s->con0 & UART_RX_ENABLE) && (s->con1 & UART_RX_DIRECT) &&
+           !(s->con0 & UART_RX_PENDING) && !s->rx_full;
+}
+
+static void wl83_uart_accept_input(WL83UART *s)
+{
+    if (s->irq_cpu && wl83_uart_can_receive(s)) {
+        qemu_chr_fe_accept_input(&s->chr);
+    }
+}
+
+static void wl83_uart_receive(void *opaque, const uint8_t *buf, int size)
+{
+    WL83UART *s = opaque;
+
+    s->rx_byte = buf[0];
+    s->rx_full = true;
+    s->con0 |= UART_RX_PENDING;
+    wl83_uart_update_irq(s);
+}
 
 static MemTxResult wl83_uart_read(void *opaque, hwaddr addr, uint64_t *value,
                                   unsigned size, MemTxAttrs attrs)
@@ -35,14 +85,33 @@ static MemTxResult wl83_uart_read(void *opaque, hwaddr addr, uint64_t *value,
     case UART_CON0:
         *value = s->con0;
         return MEMTX_OK;
+    case UART_CON1:
+        if (s->irq_cpu) {
+            *value = s->con1;
+            return MEMTX_OK;
+        }
+        break;
+    case UART_CON2:
+        if (s->irq_cpu) {
+            *value = 0;
+            return MEMTX_OK;
+        }
+        break;
     case UART_BAUD:
         *value = s->baud;
         return MEMTX_OK;
-    default:
-        qemu_log_mask(LOG_UNIMP, "wl83-uart0: unsupported read at %#" HWADDR_PRIx
-                      "\n", addr + WL83_UART0_BASE);
-        return MEMTX_ERROR;
+    case UART_BUF:
+        if (s->irq_cpu) {
+            *value = s->rx_byte;
+            s->rx_full = false;
+            wl83_uart_accept_input(s);
+            return MEMTX_OK;
+        }
+        break;
     }
+    qemu_log_mask(LOG_UNIMP, "wl83-uart: unsupported read at 0x%" HWADDR_PRIx
+                  "\n", s->base + addr);
+    return MEMTX_ERROR;
 }
 
 static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
@@ -52,10 +121,36 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
     uint8_t byte = value;
 
     switch (addr) {
-    case UART_CON0:
-        s->con0 = (value & ~(UART_TX_PENDING | UART_TX_CLEAR)) |
-                  (value & UART_TX_CLEAR ? 0 : s->con0 & UART_TX_PENDING);
+    case UART_CON0: {
+        uint16_t command_mask = UART_TX_PENDING | UART_TX_CLEAR;
+        uint16_t pending = s->con0 & UART_TX_PENDING;
+
+        if (value & UART_TX_CLEAR) {
+            pending = 0;
+        }
+        if (s->irq_cpu) {
+            command_mask |= UART_RX_PENDING | UART_RX_CLEAR;
+            if (!(value & UART_RX_CLEAR)) {
+                pending |= s->con0 & UART_RX_PENDING;
+            }
+        }
+        s->con0 = (value & ~command_mask) | pending;
+        wl83_uart_update_irq(s);
+        wl83_uart_accept_input(s);
         return MEMTX_OK;
+    }
+    case UART_CON1:
+        if (s->irq_cpu) {
+            s->con1 = value;
+            wl83_uart_accept_input(s);
+            return MEMTX_OK;
+        }
+        break;
+    case UART_CON2:
+        if (s->irq_cpu && !value) {
+            return MEMTX_OK;
+        }
+        break;
     case UART_BAUD:
         s->baud = value;
         return MEMTX_OK;
@@ -66,11 +161,10 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
             s->con0 |= UART_TX_PENDING;
         }
         return MEMTX_OK;
-    default:
-        qemu_log_mask(LOG_UNIMP, "wl83-uart0: unsupported write at %#" HWADDR_PRIx
-                      "\n", addr + WL83_UART0_BASE);
-        return MEMTX_ERROR;
     }
+    qemu_log_mask(LOG_UNIMP, "wl83-uart: unsupported write at 0x%" HWADDR_PRIx
+                  "\n", s->base + addr);
+    return MEMTX_ERROR;
 }
 
 static const MemoryRegionOps wl83_uart_ops = {
@@ -86,15 +180,32 @@ static void wl83_uart_reset(void *opaque)
     WL83UART *s = opaque;
 
     s->con0 = 0;
+    s->con1 = 0;
     s->baud = 0;
+    s->rx_byte = 0;
+    s->rx_full = false;
+    wl83_uart_update_irq(s);
 }
 
-void wl83_uart_init(void)
+static void wl83_uart_init_port(hwaddr base, unsigned index, const char *name,
+                                CPUState *irq_cpu)
 {
     WL83UART *s = g_new0(WL83UART, 1);
 
-    qemu_chr_fe_init(&s->chr, serial_hd(0), &error_fatal);
-    memory_region_init_io(&s->iomem, NULL, &wl83_uart_ops, s, "wl83-uart0", 0x100);
-    memory_region_add_subregion(get_system_memory(), WL83_UART0_BASE, &s->iomem);
+    s->irq_cpu = irq_cpu;
+    s->base = base;
+    qemu_chr_fe_init(&s->chr, serial_hd(index), &error_fatal);
+    if (irq_cpu) {
+        qemu_chr_fe_set_handlers(&s->chr, wl83_uart_can_receive,
+                                 wl83_uart_receive, NULL, NULL, s, NULL, true);
+    }
+    memory_region_init_io(&s->iomem, NULL, &wl83_uart_ops, s, name, 0x100);
+    memory_region_add_subregion(get_system_memory(), base, &s->iomem);
     qemu_register_reset(wl83_uart_reset, s);
+}
+
+void wl83_uart_init(CPUState *boot_cpu)
+{
+    wl83_uart_init_port(WL83_UART0_BASE, 0, "wl83-uart0", NULL);
+    wl83_uart_init_port(WL83_UART1_BASE, 1, "wl83-uart1", boot_cpu);
 }

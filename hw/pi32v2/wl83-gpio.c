@@ -62,7 +62,9 @@ void wl83_gpio_init(qemu_irq flash_cs)
         { 0x00fe0228, 0x2c, "wl83-portf" },
         { 0x00fc7c04, 0x30, "wl83-portfusb" },
         { 0x00fc7d04, 0x30, "wl83-porthusb" },
+        { 0x00fc6818, 4, "wl83-omap.pa6" },
         { 0x00fc68bc, 4, "wl83-omap.pd1" },
+        { 0x00fc6c84, 4, "wl83-imap.uart1-rx" },
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {

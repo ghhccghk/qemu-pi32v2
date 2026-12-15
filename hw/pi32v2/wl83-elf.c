@@ -635,7 +635,7 @@ static void wl83_elf_init(MachineState *machine)
                                             s->nor_mapping.vm_address,
                                             &s->nor_vm, 1);
     }
-    wl83_uart_init();
+    wl83_uart_init(boot->cpu);
     qemu_register_reset(wl83_elf_reset, boot);
 }
 
