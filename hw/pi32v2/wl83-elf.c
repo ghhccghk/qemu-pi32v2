@@ -18,6 +18,7 @@
 #include "wl83-gpio.h"
 #include "wl83-p33.h"
 #include "wl83-spitz.h"
+#include "wl83-nor.h"
 #include "wl83-uart.h"
 
 #define WL83_ELF_EMACHINE 0x00f1
@@ -99,6 +100,7 @@ struct WL83ELFMachineState {
     uint32_t boot_info_addr;
     uint32_t cpu1_ssp;
     uint32_t xip_entry;
+    bool boot_nor;
     int lock_owner;
 };
 
@@ -430,12 +432,16 @@ static void wl83_elf_init(MachineState *machine)
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
     ssize_t size;
 
-    if (!path) {
+    if (s->boot_nor && (path || s->xip_entry)) {
+        error_report("wl83-elf: boot-nor conflicts with -kernel and xip-entry");
+        exit(EXIT_FAILURE);
+    }
+    if (!path && !s->boot_nor) {
         error_report("wl83-elf requires -kernel with a WL83 ELF executable "
                      "or a raw XIP image when xip-entry is set");
         exit(EXIT_FAILURE);
     }
-    if (!s->xip_entry && !wl83_elf_check(path, &error_fatal)) {
+    if (!s->boot_nor && !s->xip_entry && !wl83_elf_check(path, &error_fatal)) {
         return;
     }
     if (s->cpu1_ssp && machine->smp.cpus < 2) {
@@ -464,7 +470,9 @@ static void wl83_elf_init(MachineState *machine)
                                         dma);
         }
     }
-    if (s->xip_entry) {
+    if (s->boot_nor) {
+        boot->entry = wl83_nor_load_xip(&error_fatal);
+    } else if (s->xip_entry) {
         const struct WL83ELFRegion *code = &wl83_elf_regions[WL83_CODE];
 
         size = load_image_targphys(path, code->base, code->size, &error_fatal);
@@ -692,6 +700,16 @@ static char *wl83_elf_get_xip_entry(Object *obj, Error **errp)
     return g_strdup_printf("0x%08x", s->xip_entry);
 }
 
+static bool wl83_elf_get_boot_nor(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->boot_nor;
+}
+
+static void wl83_elf_set_boot_nor(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->boot_nor = value;
+}
+
 static void wl83_elf_set_xip_entry(Object *obj, const char *value, Error **errp)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
@@ -739,6 +757,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_xip_entry);
     object_class_property_set_description(oc, "xip-entry",
         "Entry address for a raw -kernel image mapped at 0x08000000 (0 for ELF)");
+    object_class_property_add_bool(oc, "boot-nor", wl83_elf_get_boot_nor,
+                                   wl83_elf_set_boot_nor);
+    object_class_property_set_description(oc, "boot-nor",
+        "Direct application boot from a key-0xffff SDK NOR image on MTD");
 }
 
 static const TypeInfo wl83_elf_machine_type = {
