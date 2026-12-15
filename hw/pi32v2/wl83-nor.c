@@ -11,7 +11,7 @@
 
 #define WL83_NOR_SIZE 0x100000
 #define WL83_XIP_BASE 0x08000000
-#define WL83_XIP_SIZE 0x40000
+#define WL83_MIN_XIP_SIZE 0x40000
 #define WL83_RECORD_SIZE 32
 #define WL83_DIRECTORY_KEY 0xffff
 
@@ -42,7 +42,8 @@ uint32_t wl83_nor_load_xip(Error **errp)
     g_autofree uint8_t *raw = g_malloc(WL83_NOR_SIZE);
     uint8_t record[WL83_RECORD_SIZE];
     uint8_t *mapped;
-    uint32_t flash_base = 0, entry, app_offset, app_size;
+    uint32_t flash_base = 0, entry, area_size, app_offset, app_size;
+    size_t mapped_size;
     bool found = false;
     int64_t length;
     int ret;
@@ -93,16 +94,15 @@ uint32_t wl83_nor_load_xip(Error **errp)
         return 0;
     }
     if ((flash_base & (WL83_RECORD_SIZE - 1)) ||
-        flash_base > WL83_NOR_SIZE - WL83_XIP_SIZE) {
+        flash_base > WL83_NOR_SIZE - WL83_MIN_XIP_SIZE) {
         error_setg(errp,
                    "wl83-nor: application window is outside NOR or unaligned");
         return 0;
     }
     mapped = raw + flash_base;
-    for (size_t offset = 0; offset < WL83_XIP_SIZE;
-         offset += WL83_RECORD_SIZE) {
-        wl83_nor_decode(mapped + offset, WL83_DIRECTORY_KEY ^ (offset >> 2));
-    }
+    wl83_nor_decode(mapped, WL83_DIRECTORY_KEY);
+    wl83_nor_decode(mapped + WL83_RECORD_SIZE,
+                    WL83_DIRECTORY_KEY ^ (WL83_RECORD_SIZE >> 2));
     if (!wl83_nor_check_record(mapped, errp) ||
         !wl83_nor_check_record(mapped + WL83_RECORD_SIZE, errp)) {
         return 0;
@@ -113,21 +113,57 @@ uint32_t wl83_nor_load_xip(Error **errp)
         return 0;
     }
     entry = ldl_le_p(mapped + 4);
+    area_size = ldl_le_p(mapped + 8);
+    if (area_size < 2 * WL83_RECORD_SIZE ||
+        area_size > WL83_NOR_SIZE - flash_base) {
+        error_setg(errp, "wl83-nor: invalid application area length");
+        return 0;
+    }
     app_offset = ldl_le_p(mapped + WL83_RECORD_SIZE + 4);
     app_size = ldl_le_p(mapped + WL83_RECORD_SIZE + 8);
     if (app_offset < 2 * WL83_RECORD_SIZE ||
-        app_offset > WL83_XIP_SIZE || app_size > WL83_XIP_SIZE - app_offset ||
+        app_offset > area_size || app_size > area_size - app_offset ||
         app_size < 2 || (entry & 1) ||
         entry != WL83_XIP_BASE + app_offset) {
         error_setg(errp,
                    "wl83-nor: invalid application entry or payload range");
         return 0;
     }
+    /* Preserve the original demo_hello mapping as the minimum. */
+    mapped_size = MAX(WL83_MIN_XIP_SIZE, ROUND_UP(area_size, WL83_RECORD_SIZE));
+    for (size_t offset = 2 * WL83_RECORD_SIZE;
+         offset <= app_offset - WL83_RECORD_SIZE; offset += WL83_RECORD_SIZE) {
+        uint32_t vm_start, vm_size;
+
+        memcpy(record, mapped + offset, sizeof(record));
+        wl83_nor_decode(record, WL83_DIRECTORY_KEY ^ (offset >> 2));
+        if (memcmp(record + 16, "VM", sizeof("VM"))) {
+            continue;
+        }
+        if (!wl83_nor_check_record(record, errp)) {
+            return 0;
+        }
+        vm_start = ldl_le_p(record + 4);
+        vm_size = ldl_le_p(record + 8);
+        if (vm_start < flash_base + area_size || vm_start >= WL83_NOR_SIZE ||
+            (vm_start & (WL83_RECORD_SIZE - 1)) ||
+            !vm_size || vm_size > WL83_NOR_SIZE - vm_start) {
+            error_setg(errp, "wl83-nor: invalid VM partition range");
+            return 0;
+        }
+        /* Include the SDK resources stored between app_area_head and VM. */
+        mapped_size = MAX(mapped_size, vm_start - flash_base);
+        break;
+    }
+    for (size_t offset = 2 * WL83_RECORD_SIZE; offset < mapped_size;
+         offset += WL83_RECORD_SIZE) {
+        wl83_nor_decode(mapped + offset, WL83_DIRECTORY_KEY ^ (offset >> 2));
+    }
     if (lduw_le_p(mapped + WL83_RECORD_SIZE + 2) !=
         crc_ccitt_false(0, mapped + app_offset, app_size)) {
         error_setg(errp, "wl83-nor: application payload CRC mismatch");
         return 0;
     }
-    rom_add_blob_fixed("wl83-nor.xip", mapped, WL83_XIP_SIZE, WL83_XIP_BASE);
+    rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
     return entry;
 }

@@ -57,6 +57,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0x0440, PI32V2_POP_REGMASK, 2 },
     { 0xfff0, 0x0430, PI32V2_POP_RETS_REGS, 2 },
     { 0xe088, 0xa080, PI32V2_LSR, 2 },
+    { 0xe088, 0xa088, PI32V2_ASR, 2 },
     { 0xfff0, 0xe1a0, PI32V2_INSERT, 4 },
     { 0xfff0, 0xf1a0, PI32V2_INSERT_LD_BU_PAR, 6 },
     { 0xffc0, 0xea40, PI32V2_ST_W_IMM, 4 },
@@ -178,6 +179,7 @@ static const struct PI32V2Encoding {
     { 0xfffe, 0xee50, PI32V2_LD_BU, 4 },
     { 0xfffe, 0xee52, PI32V2_ST_B, 4 },
     { 0xfffe, 0xee54, PI32V2_LD_BS, 4 },
+    { 0xfffe, 0xee5a, PI32V2_ST_B_PRE, 4 },
     { 0xfffe, 0xeed4, PI32V2_LD_BS_POST, 4 },
     { 0xfff8, 0xd4c0, PI32V2_ZERO_LD_PAR, 4 },
     { 0xfff1, 0xd480, PI32V2_ZERO_PAIR_ST_W_PAR, 4 },
@@ -698,7 +700,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         }
         goto indexed_operands;
     case PI32V2_LD_HU_INDEX:
-        if (words[1] & 7) {
+        if ((words[1] & 15) == 9) {
+            insn.op = PI32V2_ST_H_INDEX;
+        } else if (words[1] & 7) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
@@ -754,8 +758,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_ST_H_POST:
         if (!(words[1] & 1)) {
-            insn.op = PI32V2_ILLEGAL;
-            break;
+            insn.op = PI32V2_LD_HU_POST;
         }
         insn.rd = words[1] >> 12;
         insn.rs = (words[1] >> 4) & 15;
@@ -1112,6 +1115,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_LSR:
     case PI32V2_LSL:
+    case PI32V2_ASR:
         if (encoding->length == 2) {
             insn.rd = first & 7;
             insn.rs = mid;
@@ -1188,6 +1192,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LD_BS:
     case PI32V2_LD_BS_POST:
     case PI32V2_ST_B:
+    case PI32V2_ST_B_PRE:
         if (encoding->length == 4) {
             insn.rd = words[1] >> 12;
             insn.rs = (words[1] >> 4) & 15;
@@ -1406,6 +1411,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_ZERO_ST_W_SP_PAR:
     case PI32V2_ST_W_INDEX:
     case PI32V2_ST_B_INDEX:
+    case PI32V2_ST_H_INDEX:
+    case PI32V2_LD_HU_POST:
     case PI32V2_MOV_LD_PAR:
     case PI32V2_ILLEGAL:
         break;

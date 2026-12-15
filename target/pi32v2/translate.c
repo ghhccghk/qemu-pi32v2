@@ -161,7 +161,11 @@ static void gen_shift(PI32V2Insn insn)
 
     tcg_gen_extract_i32(carry, src, left ? 32 - insn.imm : insn.imm - 1, 1);
     tcg_gen_shli_i32(carry, carry, 1);
-    if (insn.imm == 32) {
+    if (insn.op == PI32V2_ASR) {
+        unsigned count = MIN(insn.imm, 31);
+
+        tcg_gen_sari_i32(dst, src, count);
+    } else if (insn.imm == 32) {
         tcg_gen_movi_i32(dst, 0);
     } else if (left) {
         tcg_gen_shli_i32(dst, src, insn.imm);
@@ -579,6 +583,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_LSR:
     case PI32V2_LSL:
+    case PI32V2_ASR:
         gen_shift(insn);
         break;
     case PI32V2_CLZ:
@@ -691,6 +696,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_BS_POST:
         gen_load_post(insn, MO_SB);
         break;
+    case PI32V2_LD_HU_POST:
+        gen_load_post(insn, MO_LEUW);
+        break;
     case PI32V2_LD_W_POST:
         gen_load_post(insn, MO_LEUL);
         break;
@@ -744,6 +752,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_W_PRE:
     case PI32V2_LD_HU_PRE:
     case PI32V2_ST_W_PRE:
+    case PI32V2_ST_B_PRE:
     case PI32V2_LD_W_PRE_REG:
     case PI32V2_ST_W_PRE_REG: {
         TCGv_i32 addr = tcg_temp_new_i32();
@@ -763,7 +772,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_mov_i32(regs[insn.rd], loaded);
             break;
         }
-        tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, MO_LEUL);
+        tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0,
+                           insn.op == PI32V2_ST_B_PRE ? MO_UB : MO_LEUL);
         tcg_gen_mov_i32(regs[insn.rs], addr);
         break;
     }
@@ -785,6 +795,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_BS_INDEX:
     case PI32V2_LD_HU_INDEX:
     case PI32V2_ST_B_INDEX:
+    case PI32V2_ST_H_INDEX:
     case PI32V2_ST_W_INDEX: {
         TCGv_i32 addr = tcg_temp_new_i32();
 
@@ -798,8 +809,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 
             tcg_gen_qemu_ld_i32(regs[insn.rd], addr, 0, op);
         } else {
-            tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0,
-                               insn.op == PI32V2_ST_B_INDEX ? MO_UB : MO_LEUL);
+            MemOp op = insn.op == PI32V2_ST_B_INDEX ? MO_UB :
+                       insn.op == PI32V2_ST_H_INDEX ? MO_LEUW : MO_LEUL;
+
+            tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, op);
         }
         break;
     }

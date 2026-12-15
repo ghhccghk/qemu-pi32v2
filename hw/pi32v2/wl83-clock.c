@@ -15,7 +15,9 @@ enum {
     CLOCK_HSB_SEL = 0x10,
     CLOCK_LSB_SEL = 0x14,
     CLOCK_STD_CON0 = 0x18,
+    CLOCK_REF_CON0 = 0x20,
     CLOCK_PRP_CON0 = 0x24,
+    CLOCK_PRP_CON2 = 0x2c,
     CLOCK_SIZE = 0x38,
     PLL0_BASE = 0x00fe0500,
     PLL0_CON0 = 0x00,
@@ -47,7 +49,9 @@ typedef struct WL83Clock {
     uint32_t lsb_sel;
     uint32_t sfc_clk_con;
     uint32_t std_con0;
+    uint32_t ref_con0;
     uint32_t prp_con0;
+    uint32_t prp_con2;
     uint32_t pll0_con0;
     uint32_t pll0_nr;
     uint32_t dmc_sdr_con0;
@@ -104,8 +108,14 @@ static MemTxResult wl83_clock_read(void *opaque, hwaddr addr, uint64_t *value,
     case CLOCK_STD_CON0:
         *value = s->std_con0;
         return MEMTX_OK;
+    case CLOCK_REF_CON0:
+        *value = s->ref_con0;
+        return MEMTX_OK;
     case CLOCK_PRP_CON0:
         *value = s->prp_con0;
+        return MEMTX_OK;
+    case CLOCK_PRP_CON2:
+        *value = s->prp_con2;
         return MEMTX_OK;
     default:
         qemu_log_mask(LOG_UNIMP, "wl83-clock: unsupported read at %#"
@@ -138,8 +148,14 @@ static MemTxResult wl83_clock_write(void *opaque, hwaddr addr, uint64_t value,
     case CLOCK_STD_CON0:
         s->std_con0 = value;
         return MEMTX_OK;
+    case CLOCK_REF_CON0:
+        s->ref_con0 = value;
+        return MEMTX_OK;
     case CLOCK_PRP_CON0:
         s->prp_con0 = value;
+        return MEMTX_OK;
+    case CLOCK_PRP_CON2:
+        s->prp_con2 = value;
         return MEMTX_OK;
     default:
         qemu_log_mask(LOG_UNIMP, "wl83-clock: unsupported write at %#"
@@ -305,7 +321,9 @@ static void wl83_clock_reset(void *opaque)
     s->lsb_sel = 0;
     s->sfc_clk_con = 0;
     s->std_con0 = 0;
+    s->ref_con0 = 0;
     s->prp_con0 = 0;
+    s->prp_con2 = 0;
     s->pll0_con0 = 0;
     s->pll0_nr = 0;
     s->dmc_sdr_con0 = 0;
