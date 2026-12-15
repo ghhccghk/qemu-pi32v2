@@ -4,7 +4,9 @@
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
 #include "qemu/log.h"
+#include "qemu/units.h"
 #include "elf.h"
+#include "exec/target_page.h"
 #include "qapi/error.h"
 #include "cpu.h"
 #include "hw/core/boards.h"
@@ -23,6 +25,8 @@
 
 #define WL83_ELF_EMACHINE 0x00f1
 #define WL83_VIDEO_DMA_BASE 0x07f80000
+#define WL83_SDRAM_BASE 0x18000000
+#define WL83_SDRAM_DMA_BASE 0x1c000000
 #define WL83_ROM_API_BASE 0x000f9000
 #define WL83_ROM_API_SIZE 0x1000
 #define WL83_SDTAP_CON 0x00ff0100
@@ -430,6 +434,7 @@ static void wl83_elf_init(MachineState *machine)
     WL83ELFMachineState *s = WL83_ELF_MACHINE(machine);
     const char *path = machine->kernel_filename;
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
+    size_t code_size = wl83_elf_regions[WL83_CODE].size;
     ssize_t size;
 
     if (s->boot_nor && (path || s->xip_entry)) {
@@ -448,12 +453,23 @@ static void wl83_elf_init(MachineState *machine)
         error_report("wl83-elf: boot-handoff CPU1 stack requires -smp 2");
         exit(EXIT_FAILURE);
     }
+    if (machine->ram_size > WL83_SDRAM_DMA_BASE - WL83_SDRAM_BASE) {
+        error_report("wl83-elf: SDRAM would overlap its non-cached alias");
+        exit(EXIT_FAILURE);
+    }
+    if (s->boot_nor) {
+        size_t xip_size = 0;
+
+        boot->entry = wl83_nor_load_xip(&xip_size, &error_fatal);
+        code_size = MAX(code_size, ROUND_UP(xip_size, TARGET_PAGE_SIZE));
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(wl83_elf_regions); i++) {
         const struct WL83ELFRegion *region = &wl83_elf_regions[i];
+        size_t region_size = i == WL83_CODE ? code_size : region->size;
         MemoryRegion *memory = g_new0(MemoryRegion, 1);
 
         if (region->readonly) {
-            memory_region_init_rom(memory, NULL, region->name, region->size,
+            memory_region_init_rom(memory, NULL, region->name, region_size,
                                    &error_fatal);
         } else {
             memory_region_init_ram(memory, NULL, region->name, region->size,
@@ -470,9 +486,17 @@ static void wl83_elf_init(MachineState *machine)
                                         dma);
         }
     }
-    if (s->boot_nor) {
-        boot->entry = wl83_nor_load_xip(&error_fatal);
-    } else if (s->xip_entry) {
+    if (machine->ram) {
+        MemoryRegion *dma = g_new0(MemoryRegion, 1);
+
+        memory_region_add_subregion(get_system_memory(), WL83_SDRAM_BASE,
+                                    machine->ram);
+        memory_region_init_alias(dma, NULL, "wl83-elf.sdram-dma", machine->ram,
+                                 0, machine->ram_size);
+        memory_region_add_subregion(get_system_memory(), WL83_SDRAM_DMA_BASE,
+                                    dma);
+    }
+    if (s->xip_entry) {
         const struct WL83ELFRegion *code = &wl83_elf_regions[WL83_CODE];
 
         size = load_image_targphys(path, code->base, code->size, &error_fatal);
@@ -482,7 +506,7 @@ static void wl83_elf_init(MachineState *machine)
             exit(EXIT_FAILURE);
         }
         boot->entry = s->xip_entry;
-    } else {
+    } else if (!s->boot_nor) {
         size = load_elf(path, NULL, NULL, NULL, &boot->entry, NULL, NULL, NULL,
                         ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
         if (size <= 0) {
@@ -526,8 +550,9 @@ static void wl83_elf_init(MachineState *machine)
     wl83_dcp_init(wl83_elf_regions[WL83_RAM0].base,
                   wl83_elf_regions[WL83_RAM0].size,
                   wl83_elf_regions[WL83_CODE].base,
-                  wl83_elf_regions[WL83_CODE].size,
-                  WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size);
+                  code_size,
+                  WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
+                  WL83_SDRAM_DMA_BASE, machine->ram_size);
     wl83_crc_init();
     s->p33 = wl83_p33_init(s->mclr,
                           s->efuse_configured ? s->efuse_pages : NULL);
@@ -732,6 +757,8 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
     mc->desc = "WL83 SDK ELF direct-boot debug machine";
     mc->init = wl83_elf_init;
     mc->default_cpu_type = TYPE_PI32V2_R3_CPU;
+    mc->default_ram_id = "wl83-elf.sdram";
+    mc->default_ram_size = 2 * MiB;
     mc->max_cpus = 2;
     mc->no_floppy = true;
     mc->no_cdrom = true;

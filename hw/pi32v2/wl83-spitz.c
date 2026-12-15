@@ -7,6 +7,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/ssi/ssi.h"
 #include "system/address-spaces.h"
+#include "system/block-backend-io.h"
 #include "system/blockdev.h"
 #include "system/dma.h"
 #include "system/memory.h"
@@ -126,14 +127,16 @@ qemu_irq wl83_spitz_init(void)
     DeviceState *dev = qdev_new(TYPE_WL83_SPITZ);
     WL83SPITZ *s = WL83_SPITZ(dev);
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
-    DeviceState *flash = qdev_new("w25q80bl");
+    BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
+    const char *flash_type = blk && blk_getlength(blk) == 8 * MiB ?
+                            "w25q64" : "w25q80bl";
+    DeviceState *flash = qdev_new(flash_type);
     qemu_irq cs;
 
     s->bus = ssi_create_bus(dev, "spi");
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    if (drive) {
-        qdev_prop_set_drive_err(flash, "drive", blk_by_legacy_dinfo(drive),
-                                &error_fatal);
+    if (blk) {
+        qdev_prop_set_drive_err(flash, "drive", blk, &error_fatal);
     }
     ssi_realize_and_unref(flash, s->bus, &error_fatal);
     cs = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);

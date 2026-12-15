@@ -2,6 +2,6 @@
 #ifndef WL83_NOR_H
 #define WL83_NOR_H
 
-uint32_t wl83_nor_load_xip(Error **errp);
+uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp);
 
 #endif

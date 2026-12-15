@@ -2,6 +2,7 @@
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "qemu/crc-ccitt.h"
+#include "qemu/units.h"
 #include "qapi/error.h"
 #include "hw/core/loader.h"
 #include "system/block-backend.h"
@@ -9,7 +10,6 @@
 #include "system/blockdev.h"
 #include "wl83-nor.h"
 
-#define WL83_NOR_SIZE 0x100000
 #define WL83_XIP_BASE 0x08000000
 #define WL83_MIN_XIP_SIZE 0x40000
 #define WL83_RECORD_SIZE 32
@@ -35,15 +35,15 @@ static bool wl83_nor_check_record(const uint8_t *bytes, Error **errp)
     return true;
 }
 
-uint32_t wl83_nor_load_xip(Error **errp)
+uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
-    g_autofree uint8_t *raw = g_malloc(WL83_NOR_SIZE);
+    g_autofree uint8_t *raw = NULL;
     uint8_t record[WL83_RECORD_SIZE];
     uint8_t *mapped;
     uint32_t flash_base = 0, entry, area_size, app_offset, app_size;
-    size_t mapped_size;
+    size_t nor_size, mapped_size;
     bool found = false;
     int64_t length;
     int ret;
@@ -58,11 +58,14 @@ uint32_t wl83_nor_load_xip(Error **errp)
         error_setg_errno(errp, -length, "wl83-nor: cannot get MTD image size");
         return 0;
     }
-    if (length != WL83_NOR_SIZE) {
-        error_setg(errp, "wl83-nor: boot-nor requires a 1 MiB SDK NOR image");
+    if (length != MiB && length != 8 * MiB) {
+        error_setg(errp,
+                   "wl83-nor: boot-nor requires a 1 or 8 MiB SDK NOR image");
         return 0;
     }
-    ret = blk_pread(blk, 0, WL83_NOR_SIZE, raw, 0);
+    nor_size = length;
+    raw = g_malloc(nor_size);
+    ret = blk_pread(blk, 0, nor_size, raw, 0);
     if (ret < 0) {
         error_setg_errno(errp, -ret, "wl83-nor: cannot read MTD image");
         return 0;
@@ -73,7 +76,7 @@ uint32_t wl83_nor_load_xip(Error **errp)
         return 0;
     }
     for (size_t offset = WL83_RECORD_SIZE;
-         offset <= WL83_NOR_SIZE - WL83_RECORD_SIZE;
+         offset <= nor_size - WL83_RECORD_SIZE;
          offset += WL83_RECORD_SIZE) {
         memcpy(record, raw + offset, sizeof(record));
         wl83_nor_decode(record, WL83_DIRECTORY_KEY);
@@ -94,7 +97,7 @@ uint32_t wl83_nor_load_xip(Error **errp)
         return 0;
     }
     if ((flash_base & (WL83_RECORD_SIZE - 1)) ||
-        flash_base > WL83_NOR_SIZE - WL83_MIN_XIP_SIZE) {
+        flash_base > nor_size - WL83_MIN_XIP_SIZE) {
         error_setg(errp,
                    "wl83-nor: application window is outside NOR or unaligned");
         return 0;
@@ -115,7 +118,7 @@ uint32_t wl83_nor_load_xip(Error **errp)
     entry = ldl_le_p(mapped + 4);
     area_size = ldl_le_p(mapped + 8);
     if (area_size < 2 * WL83_RECORD_SIZE ||
-        area_size > WL83_NOR_SIZE - flash_base) {
+        area_size > nor_size - flash_base) {
         error_setg(errp, "wl83-nor: invalid application area length");
         return 0;
     }
@@ -145,9 +148,9 @@ uint32_t wl83_nor_load_xip(Error **errp)
         }
         vm_start = ldl_le_p(record + 4);
         vm_size = ldl_le_p(record + 8);
-        if (vm_start < flash_base + area_size || vm_start >= WL83_NOR_SIZE ||
+        if (vm_start < flash_base + area_size || vm_start >= nor_size ||
             (vm_start & (WL83_RECORD_SIZE - 1)) ||
-            !vm_size || vm_size > WL83_NOR_SIZE - vm_start) {
+            !vm_size || vm_size > nor_size - vm_start) {
             error_setg(errp, "wl83-nor: invalid VM partition range");
             return 0;
         }
@@ -165,5 +168,6 @@ uint32_t wl83_nor_load_xip(Error **errp)
         return 0;
     }
     rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
+    *xip_size = mapped_size;
     return entry;
 }

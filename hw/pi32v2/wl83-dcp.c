@@ -25,6 +25,7 @@ typedef struct WL83DCP {
     hwaddr ram_base, ram_size;
     hwaddr code_base, code_size;
     hwaddr video_base, video_size;
+    hwaddr sdram_base, sdram_size;
     uint32_t con, adr, datl, dath;
 } WL83DCP;
 
@@ -73,7 +74,8 @@ static MemTxResult dcp_transfer(WL83DCP *s)
     dst = le32_to_cpu(words[3]);
     if (!len ||
         (!dcp_in_range(s->ram_base, s->ram_size, dst, len) &&
-         !dcp_in_range(s->video_base, s->video_size, dst, len))) {
+         !dcp_in_range(s->video_base, s->video_size, dst, len) &&
+         !dcp_in_range(s->sdram_base, s->sdram_size, dst, len))) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "wl83-dcp: invalid destination range %#x + %#x\n", dst, len);
         return MEMTX_ERROR;
@@ -179,7 +181,8 @@ static void dcp_reset(void *opaque)
 
 void wl83_dcp_init(hwaddr ram_base, hwaddr ram_size,
                    hwaddr code_base, hwaddr code_size,
-                   hwaddr video_base, hwaddr video_size)
+                   hwaddr video_base, hwaddr video_size,
+                   hwaddr sdram_base, hwaddr sdram_size)
 {
     WL83DCP *s = g_new0(WL83DCP, 1);
 
@@ -189,6 +192,8 @@ void wl83_dcp_init(hwaddr ram_base, hwaddr ram_size,
     s->code_size = code_size;
     s->video_base = video_base;
     s->video_size = video_size;
+    s->sdram_base = sdram_base;
+    s->sdram_size = sdram_size;
     memory_region_init_io(&s->iomem, NULL, &dcp_ops, s, "wl83-dcp", 16);
     memory_region_add_subregion(get_system_memory(), DCP_BASE, &s->iomem);
     qemu_register_reset(dcp_reset, s);
