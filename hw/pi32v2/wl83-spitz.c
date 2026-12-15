@@ -12,6 +12,7 @@
 #include "system/dma.h"
 #include "system/memory.h"
 #include "system/reset.h"
+#include "wl83-nor.h"
 #include "wl83-spitz.h"
 
 enum {
@@ -128,9 +129,9 @@ qemu_irq wl83_spitz_init(void)
     WL83SPITZ *s = WL83_SPITZ(dev);
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk = drive ? blk_by_legacy_dinfo(drive) : NULL;
-    const char *flash_type = blk && blk_getlength(blk) == 8 * MiB ?
-                            "w25q64" : "w25q80bl";
-    DeviceState *flash = qdev_new(flash_type);
+    const char *flash_type = blk ?
+        wl83_nor_flash_type(blk_getlength(blk)) : NULL;
+    DeviceState *flash = qdev_new(flash_type ?: "w25q80bl");
     qemu_irq cs;
 
     s->bus = ssi_create_bus(dev, "spi");

@@ -15,6 +15,20 @@
 #define WL83_RECORD_SIZE 32
 #define WL83_DIRECTORY_KEY 0xffff
 
+const char *wl83_nor_flash_type(int64_t size)
+{
+    switch (size) {
+    case MiB:
+        return "w25q80bl";
+    case 2 * MiB:
+        return "s25fl016k";
+    case 8 * MiB:
+        return "w25q64";
+    default:
+        return NULL;
+    }
+}
+
 /* SDK SDFILE records and the packaged demo's block encoding. */
 static void wl83_nor_decode(uint8_t *bytes, uint16_t seed)
 {
@@ -58,9 +72,9 @@ uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp)
         error_setg_errno(errp, -length, "wl83-nor: cannot get MTD image size");
         return 0;
     }
-    if (length != MiB && length != 8 * MiB) {
+    if (!wl83_nor_flash_type(length)) {
         error_setg(errp,
-                   "wl83-nor: boot-nor requires a 1 or 8 MiB SDK NOR image");
+                   "wl83-nor: boot-nor requires a 1, 2 or 8 MiB SDK NOR image");
         return 0;
     }
     nor_size = length;
