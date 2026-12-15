@@ -1957,3 +1957,14 @@ BlockBackend *m25p80_get_blk(DeviceState *dev)
 {
     return M25P80(dev)->blk;
 }
+
+bool m25p80_read_array(DeviceState *dev, uint32_t addr, void *buf, size_t len)
+{
+    Flash *s = M25P80(dev);
+
+    if (addr > s->size || len > s->size - addr) {
+        return false;
+    }
+    memcpy(buf, s->storage + addr, len);
+    return true;
+}

@@ -4,6 +4,6 @@
 
 #include "hw/core/irq.h"
 
-qemu_irq wl83_spitz_init(void);
+qemu_irq wl83_spitz_init(DeviceState **flash_device);
 
 #endif

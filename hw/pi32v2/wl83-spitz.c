@@ -123,7 +123,7 @@ static void wl83_spitz_reset(void *opaque)
     memset(s->regs, 0, sizeof(s->regs));
 }
 
-qemu_irq wl83_spitz_init(void)
+qemu_irq wl83_spitz_init(DeviceState **flash_device)
 {
     DeviceState *dev = qdev_new(TYPE_WL83_SPITZ);
     WL83SPITZ *s = WL83_SPITZ(dev);
@@ -140,6 +140,7 @@ qemu_irq wl83_spitz_init(void)
         qdev_prop_set_drive_err(flash, "drive", blk, &error_fatal);
     }
     ssi_realize_and_unref(flash, s->bus, &error_fatal);
+    *flash_device = flash;
     cs = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);
     memory_region_init_io(&s->iomem, NULL, &wl83_spitz_ops, s,
                           "wl83-spitz", SPITZ_CON1 + 4);

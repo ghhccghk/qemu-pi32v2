@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/cutils.h"
 #include "qemu/error-report.h"
 #include "qemu/guest-random.h"
@@ -9,6 +10,7 @@
 #include "exec/target_page.h"
 #include "qapi/error.h"
 #include "cpu.h"
+#include "hw/block/flash.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
 #include "system/address-spaces.h"
@@ -86,6 +88,9 @@ struct WL83ELFMachineState {
     WL83HandoffRegister sfctz_con;
     WL83HandoffRegister sfctz_ndec_sadr;
     WL83HandoffRegister sfctz_ndec_eadr;
+    DeviceState *nor_flash;
+    WL83NorMapping nor_mapping;
+    MemoryRegion nor_vm;
     WL83HandoffRegister wla_con0;
     MemoryRegion adc;
     CPUState *adc_irq_cpu;
@@ -356,6 +361,45 @@ static void wl83_handoff_init(WL83HandoffRegister *reg, const char *name,
     qemu_register_reset(wl83_handoff_reset, reg);
 }
 
+static MemTxResult wl83_nor_vm_read(void *opaque, hwaddr addr, uint64_t *value,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    WL83ELFMachineState *s = opaque;
+    const WL83NorMapping *mapping = &s->nor_mapping;
+    hwaddr address = mapping->vm_address + addr;
+    uint32_t offset = mapping->vm_offset + addr;
+    uint8_t bytes[8] = { 0 };
+
+    if (!s->sfctz_ndec_sadr.initialized || !s->sfctz_ndec_eadr.initialized ||
+        address < s->sfctz_ndec_sadr.value ||
+        address + size - 1 > s->sfctz_ndec_eadr.value ||
+        !m25p80_read_array(s->nor_flash, offset, bytes, size)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "wl83-nor: invalid no-decode read at "
+                      "0x%" HWADDR_PRIx "\n", address);
+        return MEMTX_ERROR;
+    }
+    *value = ldq_le_p(bytes);
+    return MEMTX_OK;
+}
+
+static bool wl83_nor_vm_accepts(void *opaque, hwaddr addr, unsigned size,
+                                bool is_write, MemTxAttrs attrs)
+{
+    return !is_write;
+}
+
+static const MemoryRegionOps wl83_nor_vm_ops = {
+    .read_with_attrs = wl83_nor_vm_read,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+        .unaligned = true,
+        .accepts = wl83_nor_vm_accepts,
+    },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static uint64_t wl83_adc_read(void *opaque, hwaddr addr, unsigned size)
 {
     WL83ELFMachineState *s = opaque;
@@ -458,10 +502,9 @@ static void wl83_elf_init(MachineState *machine)
         exit(EXIT_FAILURE);
     }
     if (s->boot_nor) {
-        size_t xip_size = 0;
-
-        boot->entry = wl83_nor_load_xip(&xip_size, &error_fatal);
-        code_size = MAX(code_size, ROUND_UP(xip_size, TARGET_PAGE_SIZE));
+        boot->entry = wl83_nor_load_xip(&s->nor_mapping, &error_fatal);
+        code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
+                                           TARGET_PAGE_SIZE));
     }
     for (unsigned i = 0; i < ARRAY_SIZE(wl83_elf_regions); i++) {
         const struct WL83ELFRegion *region = &wl83_elf_regions[i];
@@ -565,7 +608,6 @@ static void wl83_elf_init(MachineState *machine)
     /* The ELF mapping is ready as soon as the guest restores SFC enable. */
     s->sfctz_con.enable_status = WL83_SFCTZ_READY;
     wl83_handoff_init(&s->sfctz_con, "wl83-sfctz.con", WL83_SFCTZ_CON);
-    /* Direct boot maps decoded XIP data. Retain the SDK's no-decode window. */
     wl83_handoff_init(&s->sfctz_ndec_sadr, "wl83-sfctz.ndec-sadr",
                       WL83_SFCTZ_NDEC_SADR);
     wl83_handoff_init(&s->sfctz_ndec_eadr, "wl83-sfctz.ndec-eadr",
@@ -584,7 +626,15 @@ static void wl83_elf_init(MachineState *machine)
     if (s->secondary) {
         wl83_core_init(s->secondary);
     }
-    wl83_gpio_init(wl83_spitz_init());
+    wl83_gpio_init(wl83_spitz_init(&s->nor_flash));
+    if (s->nor_mapping.vm_size) {
+        /* SDK writes use SPITZ; the no-decode window reads the same array. */
+        memory_region_init_io(&s->nor_vm, OBJECT(s), &wl83_nor_vm_ops, s,
+                              "wl83-nor.vm", s->nor_mapping.vm_size);
+        memory_region_add_subregion_overlap(get_system_memory(),
+                                            s->nor_mapping.vm_address,
+                                            &s->nor_vm, 1);
+    }
     wl83_uart_init();
     qemu_register_reset(wl83_elf_reset, boot);
 }

@@ -49,7 +49,7 @@ static bool wl83_nor_check_record(const uint8_t *bytes, Error **errp)
     return true;
 }
 
-uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp)
+uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
@@ -168,8 +168,11 @@ uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp)
             error_setg(errp, "wl83-nor: invalid VM partition range");
             return 0;
         }
-        /* Include the SDK resources stored between app_area_head and VM. */
-        mapped_size = MAX(mapped_size, vm_start - flash_base);
+        /* Include SDK resources, ending before the live VM window. */
+        mapped_size = vm_start - flash_base;
+        mapping->vm_address = WL83_XIP_BASE + vm_start - flash_base;
+        mapping->vm_offset = vm_start;
+        mapping->vm_size = vm_size;
         break;
     }
     for (size_t offset = 2 * WL83_RECORD_SIZE; offset < mapped_size;
@@ -182,6 +185,6 @@ uint32_t wl83_nor_load_xip(size_t *xip_size, Error **errp)
         return 0;
     }
     rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
-    *xip_size = mapped_size;
+    mapping->xip_size = mapped_size;
     return entry;
 }

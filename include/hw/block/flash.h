@@ -49,5 +49,7 @@ PFlashCFI02 *pflash_cfi02_register(hwaddr base,
 #define TYPE_M25P80 "m25p80-generic"
 
 BlockBackend *m25p80_get_blk(DeviceState *dev);
+/* Read the live array for a controller's direct-mapped window under the BQL. */
+bool m25p80_read_array(DeviceState *dev, uint32_t addr, void *buf, size_t len);
 
 #endif

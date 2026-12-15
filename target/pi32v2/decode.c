@@ -814,6 +814,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if ((words[2] & 0xe088) != 0x4088 &&
             (words[2] & 0xe088) != 0x6080 &&
             (words[2] & 0xe0d0) != 0x2080 &&
+            (words[2] & 0xe0d0) != 0x2000 &&
             (words[2] & 0xe088) != 0x6008 &&
             !(((words[2] & 0xe088) == 0x6000 ||
                (words[2] & 0xe088) == 0x4008) &&
@@ -1195,8 +1196,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.op = PI32V2_ILLEGAL;
             break;
         }
-        if ((words[2] & 0xe088) == 0x6008) {
-            insn.op = PI32V2_UEXTRA_LD_HU_PAR;
+        if ((words[2] & 0xe088) == 0x6008 ||
+            (words[2] & 0xe088) == 0x4008) {
+            insn.op = PI32V2_UEXTRA_LD_PAR;
         } else if ((words[2] & 0xff80) != 0x0700) {
             insn.op = PI32V2_ILLEGAL;
             break;
@@ -1346,6 +1348,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if (insn.op == PI32V2_OR_IMM_ST_W_PAR &&
             (words[2] & 0xe088) == 0x6000) {
             insn.op = PI32V2_OR_IMM_LD_W_PAR;
+        } else if (insn.op == PI32V2_MUL_IMM_ST_W_PAR &&
+                   (words[2] & 0xe088) == 0x6000) {
+            insn.op = PI32V2_MUL_IMM_LD_W_PAR;
         } else if ((words[2] & 0xe088) != 0x6080 &&
                    (words[2] & 0xe0d0) != 0x2080) {
             insn.op = PI32V2_ILLEGAL;
@@ -1436,7 +1441,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_ST_H_SP:
     case PI32V2_REP_ST_H_POST:
     case PI32V2_REP_ST_B_POST:
-    case PI32V2_UEXTRA_LD_HU_PAR:
+    case PI32V2_UEXTRA_LD_PAR:
+    case PI32V2_MUL_IMM_LD_W_PAR:
     case PI32V2_AND_IMM_LD_BU_PAR:
     case PI32V2_AND_IMM_LD_W_PAR:
     case PI32V2_OR_IMM_LD_W_PAR:
