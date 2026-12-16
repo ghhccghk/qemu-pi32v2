@@ -4,6 +4,7 @@
 #include "qapi/error.h"
 #include "chardev/char-fe.h"
 #include "system/address-spaces.h"
+#include "system/dma.h"
 #include "system/memory.h"
 #include "system/reset.h"
 #include "system/system.h"
@@ -13,14 +14,23 @@
 enum {
     WL83_UART0_BASE = 0x00fc1800,
     WL83_UART1_BASE = 0x00fc1900,
+    WL83_UART2_BASE = 0x00fc1a00,
     UART_CON0 = 0x00,
     UART_CON1 = 0x04,
     UART_CON2 = 0x08,
     UART_BAUD = 0x0c,
     UART_BUF = 0x10,
+    UART_OTCNT = 0x14,
+    UART_TXADR = 0x18,
+    UART_TXCNT = 0x1c,
+    UART_RXSADR = 0x20,
+    UART_RXEADR = 0x24,
+    UART_RXCNT = 0x28,
     UART_TX_ENABLE = 1 << 0,
     UART_RX_ENABLE = 1 << 1,
+    UART_TX_IRQ_ENABLE = 1 << 2,
     UART_RX_IRQ_ENABLE = 1 << 3,
+    UART_OT_CLEAR = 1 << 10,
     UART_RX_CLEAR = 1 << 12,
     UART_TX_CLEAR = 1 << 13,
     UART_RX_PENDING = 1 << 14,
@@ -33,6 +43,10 @@ typedef struct WL83UART {
     CharFrontend chr;
     CPUState *irq_cpu;
     hwaddr base;
+    unsigned index;
+    uint32_t otcnt;
+    uint32_t txadr;
+    uint32_t rxsadr, rxeadr, rxcnt;
     uint16_t con0;
     uint16_t con1;
     uint16_t baud;
@@ -42,11 +56,16 @@ typedef struct WL83UART {
 
 static void wl83_uart_update_irq(WL83UART *s)
 {
-    const uint16_t active = UART_RX_ENABLE | UART_RX_IRQ_ENABLE |
-                            UART_RX_PENDING;
+    const uint16_t rx_active = UART_RX_ENABLE | UART_RX_IRQ_ENABLE |
+                               UART_RX_PENDING;
+    const uint16_t tx_active = UART_TX_IRQ_ENABLE | UART_TX_PENDING;
+    bool level = (s->con0 & rx_active) == rx_active;
 
+    if (s->index == 2) {
+        level |= (s->con0 & tx_active) == tx_active;
+    }
     if (s->irq_cpu) {
-        wl83_core_set_uart1_irq(s->irq_cpu, (s->con0 & active) == active);
+        wl83_core_set_uart_irq(s->irq_cpu, s->index, level);
     }
 }
 
@@ -55,7 +74,8 @@ static int wl83_uart_can_receive(void *opaque)
     WL83UART *s = opaque;
 
     /* The guest acknowledges the interrupt before reading the latched byte. */
-    return (s->con0 & UART_RX_ENABLE) && (s->con1 & UART_RX_DIRECT) &&
+    return s->index == 1 && (s->con0 & UART_RX_ENABLE) &&
+           (s->con1 & UART_RX_DIRECT) &&
            !(s->con0 & UART_RX_PENDING) && !s->rx_full;
 }
 
@@ -76,11 +96,55 @@ static void wl83_uart_receive(void *opaque, const uint8_t *buf, int size)
     wl83_uart_update_irq(s);
 }
 
+static MemTxResult wl83_uart_transmit_dma(WL83UART *s, uint16_t bytes)
+{
+    const MemTxAttrs attrs = { .memory = true };
+    g_autofree uint8_t *data = NULL;
+
+    if (!(s->con0 & UART_TX_ENABLE) || !bytes ||
+        (s->con0 & UART_TX_PENDING)) {
+        qemu_log_mask(LOG_UNIMP, "wl83-uart2: unsupported TX DMA state\n");
+        return MEMTX_ERROR;
+    }
+    data = g_malloc(bytes);
+    if (dma_memory_read(&address_space_memory, s->txadr, data, bytes, attrs)
+        != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "wl83-uart2: invalid TX DMA range 0x%x + 0x%x\n",
+                      s->txadr, bytes);
+        return MEMTX_ERROR;
+    }
+    qemu_chr_fe_write_all(&s->chr, data, bytes);
+    /* Match the debug machine's immediate completion of polled TX. */
+    s->con0 |= UART_TX_PENDING;
+    wl83_uart_update_irq(s);
+    return MEMTX_OK;
+}
+
 static MemTxResult wl83_uart_read(void *opaque, hwaddr addr, uint64_t *value,
                                   unsigned size, MemTxAttrs attrs)
 {
     WL83UART *s = opaque;
 
+    if (s->index == 2) {
+        switch (addr) {
+        case UART_OTCNT:
+            *value = s->otcnt;
+            return MEMTX_OK;
+        case UART_TXADR:
+            *value = s->txadr;
+            return MEMTX_OK;
+        case UART_RXSADR:
+            *value = s->rxsadr;
+            return MEMTX_OK;
+        case UART_RXEADR:
+            *value = s->rxeadr;
+            return MEMTX_OK;
+        case UART_RXCNT:
+            *value = s->rxcnt;
+            return MEMTX_OK;
+        }
+    }
     switch (addr) {
     case UART_CON0:
         *value = s->con0;
@@ -101,7 +165,7 @@ static MemTxResult wl83_uart_read(void *opaque, hwaddr addr, uint64_t *value,
         *value = s->baud;
         return MEMTX_OK;
     case UART_BUF:
-        if (s->irq_cpu) {
+        if (s->index == 1) {
             *value = s->rx_byte;
             s->rx_full = false;
             wl83_uart_accept_input(s);
@@ -120,6 +184,27 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
     WL83UART *s = opaque;
     uint8_t byte = value;
 
+    if (s->index == 2) {
+        switch (addr) {
+        case UART_OTCNT:
+            s->otcnt = value;
+            return MEMTX_OK;
+        case UART_TXADR:
+            s->txadr = value;
+            return MEMTX_OK;
+        case UART_TXCNT:
+            return wl83_uart_transmit_dma(s, value);
+        case UART_RXSADR:
+            s->rxsadr = value;
+            return MEMTX_OK;
+        case UART_RXEADR:
+            s->rxeadr = value;
+            return MEMTX_OK;
+        case UART_RXCNT:
+            s->rxcnt = value;
+            return MEMTX_OK;
+        }
+    }
     switch (addr) {
     case UART_CON0: {
         uint16_t command_mask = UART_TX_PENDING | UART_TX_CLEAR;
@@ -134,6 +219,9 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
                 pending |= s->con0 & UART_RX_PENDING;
             }
         }
+        if (s->index == 2) {
+            command_mask |= UART_OT_CLEAR;
+        }
         s->con0 = (value & ~command_mask) | pending;
         wl83_uart_update_irq(s);
         wl83_uart_accept_input(s);
@@ -142,7 +230,7 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
     case UART_CON1:
         /* U-Boot clears UART0 CON1 after disabling the console. */
         if (s->irq_cpu || !value) {
-            s->con1 = value;
+            s->con1 = s->index == 2 ? value & ~0x3000 : value;
             wl83_uart_accept_input(s);
             return MEMTX_OK;
         }
@@ -160,6 +248,7 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
             qemu_chr_fe_write_all(&s->chr, &byte, 1);
             /* The ELF debug machine completes polled transmissions immediately. */
             s->con0 |= UART_TX_PENDING;
+            wl83_uart_update_irq(s);
         }
         return MEMTX_OK;
     }
@@ -185,6 +274,11 @@ static void wl83_uart_reset(void *opaque)
     s->baud = 0;
     s->rx_byte = 0;
     s->rx_full = false;
+    s->otcnt = 0;
+    s->txadr = 0;
+    s->rxsadr = 0;
+    s->rxeadr = 0;
+    s->rxcnt = 0;
     wl83_uart_update_irq(s);
 }
 
@@ -195,8 +289,9 @@ static void wl83_uart_init_port(hwaddr base, unsigned index, const char *name,
 
     s->irq_cpu = irq_cpu;
     s->base = base;
+    s->index = index;
     qemu_chr_fe_init(&s->chr, serial_hd(index), &error_fatal);
-    if (irq_cpu) {
+    if (index == 1) {
         qemu_chr_fe_set_handlers(&s->chr, wl83_uart_can_receive,
                                  wl83_uart_receive, NULL, NULL, s, NULL, true);
     }
@@ -209,4 +304,5 @@ void wl83_uart_init(CPUState *boot_cpu)
 {
     wl83_uart_init_port(WL83_UART0_BASE, 0, "wl83-uart0", NULL);
     wl83_uart_init_port(WL83_UART1_BASE, 1, "wl83-uart1", boot_cpu);
+    wl83_uart_init_port(WL83_UART2_BASE, 2, "wl83-uart2", boot_cpu);
 }

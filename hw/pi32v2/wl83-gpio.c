@@ -196,6 +196,8 @@ void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs)
         { 0x00fc6c78, 4, "wl83-imap.iic2-scl" },
         { 0x00fc6c7c, 4, "wl83-imap.iic2-sda" },
         { 0x00fc6c84, 4, "wl83-imap.uart1-rx" },
+        { 0x00fc6c88, 4, "wl83-imap.uart2-rx" },
+        { 0x00fc7038, 4, "wl83-ich.iomc3" },
         { 0x00fc6810, 4, "wl83-omap.pa4" },
         { 0x00fc6814, 4, "wl83-omap.pa5" },
         { 0x00fc6914, 4, "wl83-omap.pe7" },

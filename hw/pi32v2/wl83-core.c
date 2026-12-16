@@ -28,6 +28,7 @@
 #define WL83_IRQ_TIMER0 4
 #define WL83_IRQ_TIMER1 5
 #define WL83_IRQ_UART1 8
+#define WL83_IRQ_UART2 9
 #define WL83_IRQ_SPI1 11
 #define WL83_IRQ_SARADC 15
 #define WL83_IRQ_LEDC 37
@@ -112,7 +113,7 @@ typedef struct WL83Core {
     bool timer1_pending;
     bool timer4_pending;
     bool timer5_pending;
-    bool uart1_pending;
+    uint8_t uart_pending;
     bool spi1_pending;
     bool saradc_pending;
     bool ledc_pending;
@@ -240,7 +241,6 @@ static int wl83_pending_irq(void *opaque)
     unsigned priority = 0;
     unsigned tick_config = extract32(s->icfg[0], WL83_IRQ_TICK * 4, 4);
     unsigned timer1_config = extract32(s->icfg[0], WL83_IRQ_TIMER1 * 4, 4);
-    unsigned uart1_config = extract32(s->icfg[1], (WL83_IRQ_UART1 % 8) * 4, 4);
     unsigned spi1_config = extract32(s->icfg[1], (WL83_IRQ_SPI1 % 8) * 4, 4);
     unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
     unsigned ledc_config = extract32(s->icfg[WL83_IRQ_LEDC / 8],
@@ -261,10 +261,14 @@ static int wl83_pending_irq(void *opaque)
         selected = WL83_IRQ_TIMER1;
         priority = timer1_config >> 1;
     }
-    if (s->uart1_pending && (uart1_config & 1) &&
-        (selected < 0 || (uart1_config >> 1) > priority)) {
-        selected = WL83_IRQ_UART1;
-        priority = uart1_config >> 1;
+    for (unsigned irq = WL83_IRQ_UART1; irq <= WL83_IRQ_UART2; irq++) {
+        unsigned config = extract32(s->icfg[irq / 8], (irq % 8) * 4, 4);
+
+        if ((s->uart_pending & BIT(irq - WL83_IRQ_UART1)) && (config & 1) &&
+            (selected < 0 || (config >> 1) > priority)) {
+            selected = irq;
+            priority = config >> 1;
+        }
     }
     if (s->spi1_pending && (spi1_config & 1) &&
         (selected < 0 || (spi1_config >> 1) > priority)) {
@@ -333,11 +337,12 @@ void wl83_core_set_saradc_irq(CPUState *cpu, bool level)
     wl83_irq_update(s);
 }
 
-void wl83_core_set_uart1_irq(CPUState *cpu, bool level)
+void wl83_core_set_uart_irq(CPUState *cpu, unsigned port, bool level)
 {
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
-    s->uart1_pending = level;
+    assert(port == 1 || port == 2);
+    s->uart_pending = deposit32(s->uart_pending, port - 1, 1, level);
     wl83_irq_update(s);
 }
 
@@ -1116,7 +1121,7 @@ static void wl83_core_reset(void *opaque)
     s->timer0_pending = false;
     s->timer1_pending = false;
     s->timer4_pending = false;
-    s->uart1_pending = false;
+    s->uart_pending = 0;
     s->spi1_pending = false;
     s->saradc_pending = false;
     s->ledc_pending = false;
