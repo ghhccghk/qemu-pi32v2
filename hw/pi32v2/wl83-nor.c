@@ -154,8 +154,9 @@ static bool wl83_nor_load_sdram(const uint8_t *app, size_t app_size,
     return true;
 }
 
-uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
-                       uint64_t sdram_size, Error **errp)
+uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
+                          uint32_t sdram_base, uint64_t sdram_size,
+                          Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
@@ -169,7 +170,8 @@ uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
     int ret;
 
     if (!drive) {
-        error_setg(errp, "wl83-nor: boot-nor requires an MTD drive");
+        error_setg(errp, "wl83-nor: %s requires an MTD drive",
+                   boot ? "boot-nor" : "nor-tail");
         return 0;
     }
     blk = blk_by_legacy_dinfo(drive);
@@ -180,7 +182,8 @@ uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
     }
     if (!wl83_nor_flash_type(length)) {
         error_setg(errp,
-                   "wl83-nor: boot-nor requires a 1, 2, 4, 8, 16 or 32 MiB SDK NOR image");
+                   "wl83-nor: %s requires a 1, 2, 4, 8, 16 or 32 MiB SDK NOR image",
+                   boot ? "boot-nor" : "nor-tail");
         return 0;
     }
     nor_size = length;
@@ -293,12 +296,18 @@ uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
         error_setg(errp, "wl83-nor: application payload CRC mismatch");
         return 0;
     }
-    if (compressed && !wl83_nor_load_sdram(mapped + app_offset, app_size,
-                                           entry, sdram_base, sdram_size,
-                                           errp)) {
+    if (!boot && !mapping->raw_size) {
+        error_setg(errp, "wl83-nor: nor-tail requires an SDK VM record");
         return 0;
     }
-    rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
+    if (boot) {
+        if (compressed && !wl83_nor_load_sdram(mapped + app_offset, app_size,
+                                              entry, sdram_base, sdram_size,
+                                              errp)) {
+            return 0;
+        }
+        rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
+    }
     mapping->xip_size = mapped_size;
     return entry;
 }

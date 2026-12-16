@@ -10,7 +10,8 @@ typedef struct WL83NorMapping {
 } WL83NorMapping;
 
 const char *wl83_nor_flash_type(int64_t size);
-uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
-                       uint64_t sdram_size, Error **errp);
+uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
+                          uint32_t sdram_base, uint64_t sdram_size,
+                          Error **errp);
 
 #endif

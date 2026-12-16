@@ -124,6 +124,7 @@ struct WL83ELFMachineState {
     uint32_t xip_entry;
     uint64_t xip_size;
     bool boot_nor;
+    bool nor_tail;
     bool spi1_flash;
     int lock_owner;
 };
@@ -247,7 +248,7 @@ typedef struct WL83ELFBoot {
     WL83ELFMachineState *machine;
 } WL83ELFBoot;
 
-static bool wl83_elf_check(const char *path, size_t ram_size,
+static bool wl83_elf_check(const char *path, size_t ram_size, size_t xip_limit,
                            size_t *code_size, Error **errp)
 {
     g_autoptr(GError) map_error = NULL;
@@ -314,7 +315,7 @@ static bool wl83_elf_check(const char *path, size_t ram_size,
         for (unsigned j = 0; !region && j < ARRAY_SIZE(wl83_elf_regions); j++) {
             const struct WL83ELFRegion *candidate = &wl83_elf_regions[j];
 
-            size_t limit = j == WL83_CODE ? WL83_XIP_MAX_SIZE : candidate->size;
+            size_t limit = j == WL83_CODE ? xip_limit : candidate->size;
 
             if (addr >= candidate->base && end <= candidate->base + limit) {
                 region = candidate;
@@ -521,11 +522,18 @@ static void wl83_elf_init(MachineState *machine)
     const char *path = machine->kernel_filename;
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
     size_t code_size = wl83_elf_regions[WL83_CODE].size;
+    size_t xip_limit = WL83_XIP_MAX_SIZE;
+    uint32_t nor_entry = 0;
     ssize_t size;
     qemu_irq spi1_cs = NULL;
 
     if (s->boot_nor && (path || s->xip_entry)) {
         error_report("wl83-elf: boot-nor conflicts with -kernel and xip-entry");
+        exit(EXIT_FAILURE);
+    }
+    if (s->nor_tail && (!path || s->xip_entry || s->boot_nor)) {
+        error_report("wl83-elf: nor-tail requires an ELF -kernel "
+                     "without boot-nor");
         exit(EXIT_FAILURE);
     }
     if (!path && !s->boot_nor) {
@@ -549,17 +557,22 @@ static void wl83_elf_init(MachineState *machine)
         error_report("wl83-elf: xip-size requires an ELF -kernel");
         exit(EXIT_FAILURE);
     }
+    if (s->boot_nor || s->nor_tail) {
+        nor_entry = wl83_nor_prepare(&s->nor_mapping, s->boot_nor,
+                                     WL83_SDRAM_BASE, machine->ram_size,
+                                     &error_fatal);
+        code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
+                                           TARGET_PAGE_SIZE));
+    }
+    if (s->nor_tail) {
+        xip_limit = s->nor_mapping.xip_size;
+    }
     if (!s->boot_nor && !s->xip_entry) {
-        if (!wl83_elf_check(path, machine->ram_size, &code_size, &error_fatal)) {
+        if (!wl83_elf_check(path, machine->ram_size, xip_limit, &code_size,
+                            &error_fatal)) {
             return;
         }
         code_size = MAX(code_size, ROUND_UP(s->xip_size, TARGET_PAGE_SIZE));
-    }
-    if (s->boot_nor) {
-        boot->entry = wl83_nor_load(&s->nor_mapping, WL83_SDRAM_BASE,
-                                    machine->ram_size, &error_fatal);
-        code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
-                                           TARGET_PAGE_SIZE));
     }
     for (unsigned i = 0; i < ARRAY_SIZE(wl83_elf_regions); i++) {
         const struct WL83ELFRegion *region = &wl83_elf_regions[i];
@@ -611,6 +624,12 @@ static void wl83_elf_init(MachineState *machine)
             error_report("Cannot load %s: %s", path, load_elf_strerror(size));
             exit(EXIT_FAILURE);
         }
+        if (s->nor_tail && boot->entry != nor_entry) {
+            error_report("wl83-elf: ELF entry differs from the SDK NOR entry");
+            exit(EXIT_FAILURE);
+        }
+    } else {
+        boot->entry = nor_entry;
     }
     if (machine->firmware) {
         MemoryRegion *rom = g_new0(MemoryRegion, 1);
@@ -892,6 +911,16 @@ static void wl83_elf_set_boot_nor(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->boot_nor = value;
 }
 
+static bool wl83_elf_get_nor_tail(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->nor_tail;
+}
+
+static void wl83_elf_set_nor_tail(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->nor_tail = value;
+}
+
 static bool wl83_elf_get_spi1_flash(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->spi1_flash;
@@ -987,6 +1016,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_boot_nor);
     object_class_property_set_description(oc, "boot-nor",
         "Direct application boot from a key-0xffff SDK NOR image on MTD");
+    object_class_property_add_bool(oc, "nor-tail", wl83_elf_get_nor_tail,
+                                   wl83_elf_set_nor_tail);
+    object_class_property_set_description(oc, "nor-tail",
+        "Expose the live SDK MTD NOR no-decode tail alongside an ELF kernel");
     object_class_property_add_bool(oc, "spi1-flash", wl83_elf_get_spi1_flash,
                                    wl83_elf_set_spi1_flash);
     object_class_property_set_description(oc, "spi1-flash",
