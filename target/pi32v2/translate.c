@@ -1653,13 +1653,21 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_UEXTRA:
     case PI32V2_UEXTRA_LD_BU_POST_PAR:
     case PI32V2_UEXTRA_LD_PAR:
+    case PI32V2_UEXTRA_ST_W_SP_PAR:
     case PI32V2_SEXTRA: {
         unsigned field_width = insn.extra & 31;
         unsigned width = MIN(field_width, 32 - insn.imm);
         TCGv_i32 src = regs[insn.rs];
 
-        if (insn.op == PI32V2_UEXTRA_LD_BU_POST_PAR ||
-            insn.op == PI32V2_UEXTRA_LD_PAR) {
+        if (insn.op == PI32V2_UEXTRA_ST_W_SP_PAR) {
+            uint16_t words[3] = { insn.extra >> 16 };
+            PI32V2Insn store = pi32v2_decode(words);
+
+            /* Store the original register before extraction writes back. */
+            tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm),
+                                0, MO_LEUL);
+        } else if (insn.op == PI32V2_UEXTRA_LD_BU_POST_PAR ||
+                   insn.op == PI32V2_UEXTRA_LD_PAR) {
             PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
 
             src = tcg_temp_new_i32();
