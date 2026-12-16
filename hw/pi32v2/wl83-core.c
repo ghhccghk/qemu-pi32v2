@@ -30,6 +30,7 @@
 #define WL83_IRQ_UART1 8
 #define WL83_IRQ_SPI1 11
 #define WL83_IRQ_SARADC 15
+#define WL83_IRQ_LEDC 37
 #define WL83_IRQ_TIMER4 40
 #define WL83_IRQ_TIMER5 41
 #define WL83_IRQ_DCP 57
@@ -114,6 +115,7 @@ typedef struct WL83Core {
     bool uart1_pending;
     bool spi1_pending;
     bool saradc_pending;
+    bool ledc_pending;
     bool dcp_pending;
     uint32_t wake_irq;
     uint32_t icfg[32];
@@ -241,6 +243,8 @@ static int wl83_pending_irq(void *opaque)
     unsigned uart1_config = extract32(s->icfg[1], (WL83_IRQ_UART1 % 8) * 4, 4);
     unsigned spi1_config = extract32(s->icfg[1], (WL83_IRQ_SPI1 % 8) * 4, 4);
     unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
+    unsigned ledc_config = extract32(s->icfg[WL83_IRQ_LEDC / 8],
+                                     (WL83_IRQ_LEDC % 8) * 4, 4);
     unsigned timer4_config = extract32(s->icfg[WL83_IRQ_TIMER4 / 8],
                                        (WL83_IRQ_TIMER4 % 8) * 4, 4);
     unsigned timer5_config = extract32(s->icfg[WL83_IRQ_TIMER5 / 8],
@@ -271,6 +275,11 @@ static int wl83_pending_irq(void *opaque)
         (selected < 0 || (saradc_config >> 1) > priority)) {
         selected = WL83_IRQ_SARADC;
         priority = saradc_config >> 1;
+    }
+    if (s->ledc_pending && (ledc_config & 1) &&
+        (selected < 0 || (ledc_config >> 1) > priority)) {
+        selected = WL83_IRQ_LEDC;
+        priority = ledc_config >> 1;
     }
     if (s->timer4_pending && (timer4_config & 1) &&
         (selected < 0 || (timer4_config >> 1) > priority)) {
@@ -337,6 +346,14 @@ void wl83_core_set_spi1_irq(CPUState *cpu, bool level)
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
     s->spi1_pending = level;
+    wl83_irq_update(s);
+}
+
+void wl83_core_set_ledc_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->ledc_pending = level;
     wl83_irq_update(s);
 }
 
@@ -1102,6 +1119,7 @@ static void wl83_core_reset(void *opaque)
     s->uart1_pending = false;
     s->spi1_pending = false;
     s->saradc_pending = false;
+    s->ledc_pending = false;
     s->dcp_pending = false;
     s->wake_irq = 0;
     memset(s->icfg, 0, sizeof(s->icfg));

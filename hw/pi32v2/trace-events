@@ -2,3 +2,8 @@
 wl83_periodic_timer_expired(uint64_t base, uint32_t con, int64_t time_ns) "base=0x%08" PRIx64 " con=0x%04" PRIx32 " time_ns=%" PRId64
 wl83_timer5_count_write(uint32_t count, int64_t time_ns) "count=%" PRIu32 " time_ns=%" PRId64
 wl83_timer5_capture(int level, uint32_t count, int64_t time_ns) "level=%d count=%" PRIu32 " time_ns=%" PRId64
+
+# wl83-ledc.c
+wl83_ledc_frame_start(unsigned channel, uint32_t address, uint32_t bits, uint32_t crc, uint64_t duration_ns) "channel=%u address=0x%08" PRIx32 " bits=%" PRIu32 " crc=0x%04" PRIx32 " duration_ns=%" PRIu64
+wl83_ledc_frame_complete(unsigned channel) "channel=%u"
+wl83_ledc_frame_ack(unsigned channel) "channel=%u"

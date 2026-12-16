@@ -23,6 +23,7 @@
 #include "wl83-crc.h"
 #include "wl83-dcp.h"
 #include "wl83-gpio.h"
+#include "wl83-ledc.h"
 #include "wl83-p33.h"
 #include "wl83-spitz.h"
 #include "wl83-spi1.h"
@@ -669,6 +670,8 @@ static void wl83_elf_init(MachineState *machine)
                           WL83_NSC_NS + WL83_CORE_STRIDE);
     }
     wl83_core_init(boot->cpu);
+    wl83_ledc_init(boot->cpu, wl83_elf_regions[WL83_VIDEO].base,
+                   wl83_elf_regions[WL83_VIDEO].size);
     s->adc_irq_cpu = boot->cpu;
     if (s->secondary) {
         wl83_core_init(s->secondary);
