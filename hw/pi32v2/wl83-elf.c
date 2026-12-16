@@ -820,7 +820,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    mc->desc = "WL83 SDK ELF direct-boot debug machine";
+    mc->desc = "AC792N (WL83) SDK direct-boot debug machine";
     mc->init = wl83_elf_init;
     mc->default_cpu_type = TYPE_PI32V2_R3_CPU;
     mc->default_ram_id = "wl83-elf.sdram";
