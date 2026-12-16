@@ -22,6 +22,7 @@ enum {
     SPITZ_ADR = 12,
     SPITZ_COUNT = 16,
     SPITZ_CON1 = 20,
+    SPITZ_ENCCON = 24,
     SPITZ_RX = BIT(12),
     SPITZ_ACK = BIT(14),
     SPITZ_DONE = BIT(15),
@@ -34,7 +35,7 @@ struct WL83SPITZ {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     SSIBus *bus;
-    uint32_t regs[6];
+    uint32_t regs[(SPITZ_ENCCON + 4) / 4];
 };
 
 static uint64_t wl83_spitz_read(void *opaque, hwaddr addr, unsigned size)
@@ -94,6 +95,15 @@ static MemTxResult wl83_spitz_write(void *opaque, hwaddr addr, uint64_t value,
         value = ssi_transfer(s->bus, value & 0xff);
         *con |= SPITZ_DONE;
         break;
+    case SPITZ_ENCCON:
+        /* The WL83 OTA driver uses 2 for RX with spi_dec_mode disabled. */
+        if (value != 0 && value != 2) {
+            qemu_log_mask(LOG_UNIMP,
+                          "wl83-spitz: unsupported ENCCON value 0x%" PRIx64 "\n",
+                          value);
+            return MEMTX_ERROR;
+        }
+        break;
     case SPITZ_COUNT: {
         MemTxResult result = wl83_spitz_dma(s, value);
 
@@ -143,7 +153,7 @@ qemu_irq wl83_spitz_init(DeviceState **flash_device)
     *flash_device = flash;
     cs = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);
     memory_region_init_io(&s->iomem, NULL, &wl83_spitz_ops, s,
-                          "wl83-spitz", SPITZ_CON1 + 4);
+                          "wl83-spitz", SPITZ_ENCCON + 4);
     memory_region_add_subregion(get_system_memory(), SPITZ_BASE, &s->iomem);
     qemu_register_reset(wl83_spitz_reset, s);
     return cs;

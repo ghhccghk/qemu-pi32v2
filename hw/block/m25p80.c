@@ -22,6 +22,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "system/block-backend.h"
 #include "hw/block/block.h"
@@ -50,6 +51,7 @@ enum spi_flash_option_flags {
     EEPROM                 = BIT(2),
     HAS_SR_TB              = BIT(3),
     HAS_SR_BP3_BIT6        = BIT(4),
+    HAS_WINBOND_SECURITY   = BIT(5),
 };
 
 typedef struct FlashPartInfo {
@@ -70,6 +72,7 @@ typedef struct FlashPartInfo {
     uint32_t n_sectors;
     uint32_t page_size;
     uint16_t flags;
+    uint8_t uid_size;
     /*
      * Big sized spi nor are often stacked devices, thus sometime
      * replace chip erase with die erase.
@@ -221,7 +224,8 @@ static const FlashPartInfo known_devices[] = {
            ER_4K | HAS_SR_TB) },
     { INFO("is25lp032",   0x9d6016,      0,  64 << 10,  64, ER_4K) },
     { INFO("is25lp064",   0x9d6017,      0,  64 << 10, 128, ER_4K) },
-    { INFO("is25lp128",   0x9d6018,      0,  64 << 10, 256, ER_4K) },
+    { INFO("is25lp128",   0x9d6018,      0,  64 << 10, 256, ER_4K),
+      .uid_size = 16 },
     { INFO("is25lp256",   0x9d6019,      0,  64 << 10, 512, ER_4K) },
     { INFO("is25wp032",   0x9d7016,      0,  64 << 10,  64, ER_4K) },
     { INFO("is25wp064",   0x9d7017,      0,  64 << 10, 128, ER_4K) },
@@ -302,7 +306,8 @@ static const FlashPartInfo known_devices[] = {
     { INFO("s25sl016a",   0x010214,      0,  64 << 10,  32, 0) },
     { INFO("s25sl032a",   0x010215,      0,  64 << 10,  64, 0) },
     { INFO("s25sl064a",   0x010216,      0,  64 << 10, 128, 0) },
-    { INFO("s25fl016k",   0xef4015,      0,  64 << 10,  32, ER_4K | ER_32K) },
+    { INFO("s25fl016k",   0xef4015,      0,  64 << 10,  32, ER_4K | ER_32K),
+      .uid_size = 8 },
     { INFO("s25fl064k",   0xef4017,      0,  64 << 10, 128, ER_4K | ER_32K) },
 
     /* Spansion --  boot sectors support  */
@@ -357,10 +362,12 @@ static const FlashPartInfo known_devices[] = {
     { INFO("w25q33pw",    0xef6016,      0,  64 << 10,  64, ER_4K | ER_32K),
       .sfdp_read = m25p80_sfdp_w25q33pw },
     { INFO("w25x64",      0xef3017,      0,  64 << 10, 128, ER_4K) },
-    { INFO("w25q64",      0xef4017,      0,  64 << 10, 128, ER_4K) },
+    { INFO("w25q64",      0xef4017,      0,  64 << 10, 128, ER_4K),
+      .uid_size = 8 },
     { INFO("w25q80",      0xef5014,      0,  64 << 10,  16, ER_4K) },
-    { INFO("w25q80bl",    0xef4014,      0,  64 << 10,  16, ER_4K),
-      .sfdp_read = m25p80_sfdp_w25q80bl },
+    { INFO("w25q80bl",    0xef4014,      0,  64 << 10,  16,
+           ER_4K | HAS_WINBOND_SECURITY),
+      .uid_size = 8, .sfdp_read = m25p80_sfdp_w25q80bl },
     { INFO("w25q256",     0xef4019,      0,  64 << 10, 512, ER_4K),
       .sfdp_read = m25p80_sfdp_w25q256 },
     { INFO("w25q512jv",   0xef4020,      0,  64 << 10, 1024, ER_4K),
@@ -387,6 +394,7 @@ typedef enum {
     BULK_ERASE = 0xc7,
     READ_FSR = 0x70,
     RDCR = 0x15,
+    RDUID = 0x4b,
     RDSFDP = 0x5a,
 
     READ = 0x03,
@@ -440,6 +448,9 @@ typedef enum {
      * Winbond: 0x31 - write status register 2
      */
     WRSR2 = 0x31,
+    SECURITY_PROGRAM = 0x42,
+    SECURITY_ERASE = 0x44,
+    SECURITY_READ = 0x48,
 
     RNVCR = 0xB5,
     WNVCR = 0xB1,
@@ -461,6 +472,10 @@ typedef enum {
     STATE_COLLECTING_VAR_LEN_DATA,
     STATE_READING_DATA,
     STATE_READING_SFDP,
+    STATE_SECURITY_READ,
+    STATE_SECURITY_PROGRAM,
+    STATE_SECURITY_ERASE,
+    STATE_IGNORE,
 } CMDState;
 
 typedef enum {
@@ -480,6 +495,9 @@ typedef enum {
 } SPIMode;
 
 #define M25P80_INTERNAL_DATA_BUFFER_SZ 16
+#define WINBOND_SECURITY_REGS 3
+#define WINBOND_SECURITY_SIZE 256
+#define WINBOND_SECURITY_LOCK_MASK (BIT(3) | BIT(4) | BIT(5))
 
 struct Flash {
     SSIPeripheral parent_obj;
@@ -524,6 +542,11 @@ struct Flash {
     bool top_bottom_bit;
     bool status_register_write_disabled;
     uint8_t ear;
+    char *unique_id;
+    uint8_t uid_bytes[M25P80_INTERNAL_DATA_BUFFER_SZ];
+    uint8_t security_lock;
+    uint8_t security[WINBOND_SECURITY_REGS][WINBOND_SECURITY_SIZE];
+    uint8_t security_program[WINBOND_SECURITY_SIZE];
 
     int64_t dirty_page;
 
@@ -739,9 +762,72 @@ static inline int get_addr_length(Flash *s)
    }
 }
 
+static bool winbond_security_address_valid(uint32_t address)
+{
+    uint32_t reg = address >> 12;
+
+    return reg >= 1 && reg <= WINBOND_SECURITY_REGS && !(address & 0xf00);
+}
+
+static uint8_t *winbond_security_register(Flash *s)
+{
+    return s->security[(s->cur_addr >> 12) - 1];
+}
+
+static void winbond_security_address(Flash *s)
+{
+    uint32_t address = ldl_be_p(s->data) >> 8;
+
+    s->state = STATE_IGNORE;
+    if (!winbond_security_address_valid(address)) {
+        return;
+    }
+
+    s->cur_addr = address;
+    if (s->cmd_in_progress == SECURITY_READ) {
+        s->state = STATE_SECURITY_READ;
+    } else if (!(s->security_lock & BIT((address >> 12) + 2))) {
+        if (s->cmd_in_progress == SECURITY_ERASE) {
+            s->state = STATE_SECURITY_ERASE;
+        } else {
+            memset(s->security_program, 0xff, sizeof(s->security_program));
+            s->len = 0;
+            s->state = STATE_SECURITY_PROGRAM;
+        }
+    }
+}
+
 static void complete_collecting_data(Flash *s)
 {
     int i, n;
+
+    switch (s->cmd_in_progress) {
+    case RDUID:
+        /* IS25LP128 uses A[3:0] as a byte offset and requires A[8:4] = 0. */
+        if (get_man(s) == MAN_ISSI && (lduw_be_p(s->data + 1) & 0x1f0)) {
+            qemu_log_mask(LOG_GUEST_ERROR, "M25P80: Invalid UID address\n");
+            s->state = STATE_IGNORE;
+            return;
+        }
+        if (!s->unique_id) {
+            qemu_log_mask(LOG_UNIMP, "M25P80: UID is not configured\n");
+            s->state = STATE_IGNORE;
+            return;
+        }
+        s->data_read_loop = get_man(s) == MAN_ISSI;
+        s->pos = s->data_read_loop ? s->data[2] & 0xf : 0;
+        s->len = s->pi->uid_size;
+        memcpy(s->data, s->uid_bytes, s->len);
+        s->state = STATE_READING_DATA;
+        return;
+    case SECURITY_READ:
+    case SECURITY_ERASE:
+    case SECURITY_PROGRAM:
+        winbond_security_address(s);
+        return;
+    default:
+        break;
+    }
 
     n = get_addr_length(s);
     s->cur_addr = (n == 3 ? s->ear : 0);
@@ -823,6 +909,9 @@ static void complete_collecting_data(Flash *s)
         case MAN_WINBOND:
             if (s->len > 1) {
                 s->quad_enable = !!(s->data[1] & 0x02);
+                if (s->pi->flags & HAS_WINBOND_SECURITY) {
+                    s->security_lock |= s->data[1] & WINBOND_SECURITY_LOCK_MASK;
+                }
             }
             break;
         default:
@@ -1543,7 +1632,7 @@ static void decode_new_cmd(Flash *s, uint32_t value)
             s->quad_enable = true;
             break;
         case MAN_WINBOND:
-            s->data[0] = (!!s->quad_enable) << 1;
+            s->data[0] = ((!!s->quad_enable) << 1) | s->security_lock;
             s->pos = 0;
             s->len = 1;
             s->state = STATE_READING_DATA;
@@ -1581,9 +1670,32 @@ static void decode_new_cmd(Flash *s, uint32_t value)
             s->state = STATE_COLLECTING_DATA;
             break;
         }
-        /* Fallthrough */
+        goto unknown_cmd;
+    case RDUID:
+        if (!s->pi->uid_size) {
+            goto unknown_cmd;
+        }
+        s->needed_bytes = 4;
+        s->len = 0;
+        s->state = STATE_COLLECTING_DATA;
+        break;
+    case SECURITY_READ:
+    case SECURITY_ERASE:
+    case SECURITY_PROGRAM:
+        if (!(s->pi->flags & HAS_WINBOND_SECURITY)) {
+            goto unknown_cmd;
+        }
+        if (value == SECURITY_READ || s->write_enable) {
+            s->needed_bytes = value == SECURITY_READ ? 4 : 3;
+            s->len = 0;
+            s->state = STATE_COLLECTING_DATA;
+        } else {
+            s->state = STATE_IGNORE;
+        }
+        break;
 
     default:
+    unknown_cmd:
         s->pos = 0;
         s->len = 1;
         s->state = STATE_READING_DATA;
@@ -1599,7 +1711,17 @@ static int m25p80_cs(SSIPeripheral *ss, bool select)
     Flash *s = M25P80(ss);
 
     if (select) {
-        if (s->state == STATE_COLLECTING_VAR_LEN_DATA) {
+        if (s->state == STATE_SECURITY_ERASE) {
+            memset(winbond_security_register(s), 0xff, WINBOND_SECURITY_SIZE);
+            s->write_enable = false;
+        } else if (s->state == STATE_SECURITY_PROGRAM && s->len) {
+            uint8_t *reg = winbond_security_register(s);
+
+            for (size_t i = 0; i < WINBOND_SECURITY_SIZE; i++) {
+                reg[i] &= s->security_program[i];
+            }
+            s->write_enable = false;
+        } else if (s->state == STATE_COLLECTING_VAR_LEN_DATA) {
             complete_collecting_data(s);
         }
         s->len = 0;
@@ -1623,6 +1745,22 @@ static uint32_t m25p80_transfer8(SSIPeripheral *ss, uint32_t tx)
                           s->cur_addr, (uint8_t)tx);
 
     switch (s->state) {
+
+    case STATE_SECURITY_READ:
+        r = winbond_security_register(s)[(uint8_t)s->cur_addr];
+        trace_m25p80_read_data(s, (uint8_t)s->cur_addr, (uint8_t)r);
+        s->cur_addr = deposit32(s->cur_addr, 0, 8, s->cur_addr + 1);
+        break;
+    case STATE_SECURITY_PROGRAM:
+        s->security_program[(uint8_t)s->cur_addr] = (uint8_t)tx;
+        s->cur_addr = deposit32(s->cur_addr, 0, 8, s->cur_addr + 1);
+        s->len = 1;
+        break;
+    case STATE_SECURITY_ERASE:
+        s->state = STATE_IGNORE;
+        break;
+    case STATE_IGNORE:
+        break;
 
     case STATE_PAGE_PROGRAM:
         trace_m25p80_page_program(s, s->cur_addr, (uint8_t)tx);
@@ -1686,7 +1824,8 @@ static uint32_t m25p80_transfer8(SSIPeripheral *ss, uint32_t tx)
         if (s->pos == s->len) {
             s->pos = 0;
             if (!s->data_read_loop) {
-                s->state = STATE_IDLE;
+                s->state = s->cmd_in_progress == RDUID ? STATE_IGNORE
+                                                      : STATE_IDLE;
             }
         }
         break;
@@ -1721,6 +1860,29 @@ static void m25p80_realize(SSIPeripheral *ss, Error **errp)
     int ret;
 
     s->pi = mc->pi;
+    memset(s->security, 0xff, sizeof(s->security));
+    if (s->unique_id) {
+        if (!s->pi->uid_size) {
+            error_setg(errp, "%s does not support unique-id", s->pi->part_name);
+            return;
+        }
+        if (strlen(s->unique_id) != 2 * s->pi->uid_size) {
+            error_setg(errp, "%s unique-id requires %u hexadecimal digits",
+                       s->pi->part_name, 2U * s->pi->uid_size);
+            return;
+        }
+        for (unsigned int i = 0; i < s->pi->uid_size; i++) {
+            int hi = g_ascii_xdigit_value(s->unique_id[2 * i]);
+            int lo = g_ascii_xdigit_value(s->unique_id[2 * i + 1]);
+
+            if (hi < 0 || lo < 0) {
+                error_setg(errp, "%s unique-id contains a non-hex digit",
+                           s->pi->part_name);
+                return;
+            }
+            s->uid_bytes[i] = hi * 16 + lo;
+        }
+    }
 
     s->size = s->pi->sector_size * s->pi->n_sectors;
     s->dirty_page = -1;
@@ -1775,6 +1937,7 @@ static int m25p80_pre_save(void *opaque)
 static const Property m25p80_properties[] = {
     /* This is default value for Micron flash */
     DEFINE_PROP_BOOL("write-enable", Flash, write_enable, false),
+    DEFINE_PROP_STRING("unique-id", Flash, unique_id),
     DEFINE_PROP_UINT32("nonvolatile-cfg", Flash, nonvolatile_cfg, 0x8FFF),
     DEFINE_PROP_UINT8("spansion-cr1nv", Flash, spansion_cr1nv, 0x0),
     DEFINE_PROP_UINT8("spansion-cr2nv", Flash, spansion_cr2nv, 0x8),
@@ -1788,6 +1951,8 @@ static int m25p80_pre_load(void *opaque)
     Flash *s = (Flash *)opaque;
 
     s->data_read_loop = false;
+    s->security_lock = 0;
+    memset(s->security, 0xff, sizeof(s->security));
     return 0;
 }
 
@@ -1872,12 +2037,53 @@ static const VMStateDescription vmstate_m25p80_block_protect = {
     }
 };
 
+static bool vmstate_m25p80_security_needed(void *opaque)
+{
+    Flash *s = opaque;
+
+    return s->pi->flags & HAS_WINBOND_SECURITY;
+}
+
+static int m25p80_post_load(void *opaque, int version_id)
+{
+    Flash *s = opaque;
+
+    switch (s->state) {
+    case STATE_SECURITY_READ:
+    case STATE_SECURITY_PROGRAM:
+    case STATE_SECURITY_ERASE:
+        if (!(s->pi->flags & HAS_WINBOND_SECURITY) ||
+            !winbond_security_address_valid(s->cur_addr)) {
+            return -EINVAL;
+        }
+        break;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_m25p80_security = {
+    .name = "m25p80/winbond-security",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = vmstate_m25p80_security_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(security_lock, Flash),
+        VMSTATE_UINT8_2DARRAY(security, Flash,
+                            WINBOND_SECURITY_REGS, WINBOND_SECURITY_SIZE),
+        VMSTATE_UINT8_ARRAY(security_program, Flash, WINBOND_SECURITY_SIZE),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_m25p80 = {
     .name = "m25p80",
     .version_id = 0,
     .minimum_version_id = 0,
     .pre_save = m25p80_pre_save,
     .pre_load = m25p80_pre_load,
+    .post_load = m25p80_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT8(state, Flash),
         VMSTATE_UINT8_ARRAY(data, Flash, M25P80_INTERNAL_DATA_BUFFER_SZ),
@@ -1905,6 +2111,7 @@ static const VMStateDescription vmstate_m25p80 = {
         &vmstate_m25p80_aai_enable,
         &vmstate_m25p80_write_protect,
         &vmstate_m25p80_block_protect,
+        &vmstate_m25p80_security,
         NULL
     }
 };
