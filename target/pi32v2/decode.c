@@ -123,6 +123,8 @@ static const struct PI32V2Encoding {
     { 0xe088, 0x4080, PI32V2_BNEZ, 2 },
     { 0xff80, 0x0700, PI32V2_LD_BU_POST, 2 },
     { 0xff80, 0x0780, PI32V2_ST_B_POST, 2 },
+    { 0xff80, 0x0600, PI32V2_LD_HU_POST, 2 },
+    { 0xff80, 0x0680, PI32V2_ST_H_POST, 2 },
     { 0xe0e0, 0x20e0, PI32V2_ADD_NEG7, 2 },
     { 0xff88, 0x1780, PI32V2_EXT_L_U, 2 },
     { 0xfff0, 0xe040, PI32V2_LI_S16, 4 },
@@ -1019,7 +1021,14 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     }
     case PI32V2_ST_H_POST:
+    case PI32V2_LD_HU_POST:
     case PI32V2_LD_HS_POST:
+        if (encoding->length == 2) {
+            insn.rd = first & 7;
+            insn.rs = mid;
+            insn.imm = (first & 8) ? -2 : 2;
+            break;
+        }
         if (insn.op == PI32V2_LD_HS_POST) {
             if (words[1] & 1) {
                 insn.op = PI32V2_ST_H_HI_POST;
@@ -1940,7 +1949,6 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_ST_H_INDEX:
     case PI32V2_LD_HS_INDEX:
     case PI32V2_ST_H_HI_INDEX:
-    case PI32V2_LD_HU_POST:
     case PI32V2_MOV_LD_PAR:
     case PI32V2_SHIFT_IMM_W_PAR:
     case PI32V2_ILLEGAL:
