@@ -115,8 +115,11 @@ int at24c_eeprom_send(I2CSlave *s, uint8_t data)
     EEPROMState *ee = AT24C_EE(s);
 
     if (ee->haveaddr < ee->asize) {
-        ee->cur <<= 8;
-        ee->cur |= data;
+        if (ee->haveaddr == 0) {
+            ee->cur = data;
+        } else {
+            ee->cur = (ee->cur << 8) | data;
+        }
         ee->haveaddr++;
         if (ee->haveaddr == ee->asize) {
             ee->cur %= ee->rsize;
