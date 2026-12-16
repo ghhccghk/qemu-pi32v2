@@ -108,6 +108,10 @@ struct WL83ELFMachineState {
     bool adc_pending;
     bool adc_configured;
     bool adc_pd00_configured;
+    bool gpio_inputs_configured;
+    WL83GPIOInputs *gpio_inputs;
+    uint32_t gpio_porta;
+    uint32_t gpio_portc;
     WL83HandoffRegister nsc_ns[2];
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
@@ -668,6 +672,9 @@ static void wl83_elf_init(MachineState *machine)
                   WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
                   WL83_SDRAM_BASE, WL83_SDRAM_DMA_BASE, machine->ram_size);
     wl83_gpio_init(wl83_spitz_init(&s->nor_flash));
+    s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
+                                          s->gpio_inputs_configured,
+                                          s->gpio_porta, s->gpio_portc);
     if (s->nor_mapping.raw_size) {
         /* SDK writes use SPITZ; the no-decode window reads the same array. */
         memory_region_init_io(&s->nor_raw, OBJECT(s), &wl83_nor_raw_ops, s,
@@ -784,6 +791,49 @@ static void wl83_elf_set_adc_samples(Object *obj, const char *value, Error **err
     s->adc_configured = true;
 }
 
+static char *wl83_elf_get_gpio_inputs(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->gpio_inputs_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("0x%08x:0x%08x", s->gpio_porta, s->gpio_portc);
+}
+
+static void wl83_elf_set_gpio_inputs(Object *obj, const char *value,
+                                     Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const char *sep;
+    uint64_t porta, portc;
+
+    if (g_str_equal(value, "unset")) {
+        if (s->gpio_inputs && s->gpio_inputs_configured) {
+            error_setg(errp, "gpio-inputs must stay mapped after machine initialization");
+            return;
+        }
+        s->gpio_inputs_configured = false;
+        return;
+    }
+    if (qemu_strtou64(value, &sep, 0, &porta) || *sep != ':' ||
+        qemu_strtou64(sep + 1, NULL, 0, &portc) ||
+        porta > UINT32_MAX || portc > UINT32_MAX) {
+        error_setg(errp, "gpio-inputs must be PORTA:PORTC (32-bit) or unset");
+        return;
+    }
+    if (s->gpio_inputs && !s->gpio_inputs_configured) {
+        error_setg(errp, "configure gpio-inputs at startup to drive GPIO levels");
+        return;
+    }
+    s->gpio_porta = porta;
+    s->gpio_portc = portc;
+    s->gpio_inputs_configured = true;
+    if (s->gpio_inputs) {
+        wl83_gpio_inputs_set(s->gpio_inputs, porta, portc);
+    }
+}
+
 static char *wl83_elf_get_boot_handoff(Object *obj, Error **errp)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
@@ -889,6 +939,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_adc_samples);
     object_class_property_set_description(oc, "adc-samples",
         "Test ADC results for the PMU channels and PD00 (VBAT:VBG[:PD00])");
+    object_class_property_add_str(oc, "gpio-inputs", wl83_elf_get_gpio_inputs,
+                                  wl83_elf_set_gpio_inputs);
+    object_class_property_set_description(oc, "gpio-inputs",
+        "External test levels for PORTA.IN and PORTC.IN (PORTA:PORTC or unset)");
     object_class_property_add_str(oc, "boot-handoff",
                                   wl83_elf_get_boot_handoff,
                                   wl83_elf_set_boot_handoff);

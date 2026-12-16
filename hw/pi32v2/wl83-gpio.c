@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "system/reset.h"
@@ -10,6 +11,127 @@ typedef struct WL83GPIORegister {
     uint32_t words[12];
     qemu_irq flash_cs;
 } WL83GPIORegister;
+
+typedef struct WL83GPIOInput {
+    MemoryRegion iomem;
+    uint32_t levels;
+} WL83GPIOInput;
+
+#define WL83_GP_ICH_COUNT 12
+#define WL83_ICH_IOMC1 0x00fc7030
+#define WL83_GP_ICH0 0x00fc6c00
+
+struct WL83GPIOInputs {
+    WL83GPIOInput porta, portc;
+    MemoryRegion pfi_iomem, iomc_iomem;
+    qemu_irq timer5_cap;
+    uint32_t pfi[WL83_GP_ICH_COUNT];
+    uint32_t iomc;
+};
+
+static uint64_t wl83_gpio_input_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83GPIOInput *input = opaque;
+
+    return input->levels;
+}
+
+static bool wl83_gpio_input_accepts(void *opaque, hwaddr addr, unsigned size,
+                                    bool is_write, MemTxAttrs attrs)
+{
+    return !is_write;
+}
+
+static const MemoryRegionOps wl83_gpio_input_ops = {
+    .read = wl83_gpio_input_read,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+        .accepts = wl83_gpio_input_accepts,
+    },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_gpio_input_init(WL83GPIOInput *input, hwaddr address,
+                                 const char *name, uint32_t levels)
+{
+    input->levels = levels;
+    memory_region_init_io(&input->iomem, NULL, &wl83_gpio_input_ops, input,
+                          name, sizeof(input->levels));
+    memory_region_add_subregion(get_system_memory(), address, &input->iomem);
+}
+
+static uint64_t wl83_gpio_route_read(void *opaque, hwaddr addr, unsigned size)
+{
+    const uint32_t *regs = opaque;
+
+    return regs[addr / 4];
+}
+
+static void wl83_gpio_route_write(void *opaque, hwaddr addr, uint64_t value,
+                                  unsigned size)
+{
+    uint32_t *regs = opaque;
+
+    regs[addr / 4] = value;
+}
+
+static const MemoryRegionOps wl83_gpio_route_ops = {
+    .read = wl83_gpio_route_read,
+    .write = wl83_gpio_route_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_gpio_route_reset(void *opaque)
+{
+    WL83GPIOInputs *s = opaque;
+
+    s->iomc = 0;
+    memset(s->pfi, 0, sizeof(s->pfi));
+}
+
+WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
+                                    uint32_t porta, uint32_t portc)
+{
+    WL83GPIOInputs *s = g_new0(WL83GPIOInputs, 1);
+    MemoryRegion *memory = get_system_memory();
+
+    s->timer5_cap = timer5_cap;
+    memory_region_init_io(&s->pfi_iomem, NULL, &wl83_gpio_route_ops, s->pfi,
+                          "wl83-gp-ich", sizeof(s->pfi));
+    memory_region_add_subregion(memory, WL83_GP_ICH0, &s->pfi_iomem);
+    memory_region_init_io(&s->iomc_iomem, NULL, &wl83_gpio_route_ops, &s->iomc,
+                          "wl83-ich-iomc1", sizeof(s->iomc));
+    memory_region_add_subregion(memory, WL83_ICH_IOMC1, &s->iomc_iomem);
+    qemu_register_reset(wl83_gpio_route_reset, s);
+
+    if (configured) {
+        wl83_gpio_input_init(&s->porta, 0x00fc7100, "wl83-porta.in", porta);
+        wl83_gpio_input_init(&s->portc, 0x00fc7300, "wl83-portc.in", portc);
+    }
+    return s;
+}
+
+void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc)
+{
+    unsigned channel = extract32(s->iomc, 25, 5);
+    uint32_t changes = s->porta.levels ^ porta;
+    unsigned pin;
+
+    s->porta.levels = porta;
+    s->portc.levels = portc;
+    if (channel >= ARRAY_SIZE(s->pfi)) {
+        return;
+    }
+    pin = s->pfi[channel];
+    /* The SDK's GPIO input map assigns selectors 1 through 16 to PORTA. */
+    if (pin >= 1 && pin <= 16 && (changes & BIT(pin - 1))) {
+        qemu_set_irq(s->timer5_cap, !!(porta & BIT(pin - 1)));
+    }
+}
 
 static uint64_t wl83_gpio_read(void *opaque, hwaddr addr, unsigned size)
 {

@@ -3,6 +3,7 @@
 #define WL83_CORE_H
 
 void wl83_core_init(CPUState *cpu);
+qemu_irq wl83_timer5_init(CPUState *cpu0, CPUState *cpu1);
 void wl83_core_set_saradc_irq(CPUState *cpu, bool level);
 void wl83_core_set_uart1_irq(CPUState *cpu, bool level);
 void wl83_core_set_dcp_irq(CPUState *cpu, bool level);

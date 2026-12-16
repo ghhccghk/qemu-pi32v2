@@ -3657,6 +3657,7 @@ if have_system
     'hw/isa',
     'hw/mem',
     'hw/mips',
+    'hw/pi32v2',
     'hw/misc',
     'hw/misc/macio',
     'hw/net',

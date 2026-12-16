@@ -140,7 +140,8 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
         return MEMTX_OK;
     }
     case UART_CON1:
-        if (s->irq_cpu) {
+        /* U-Boot clears UART0 CON1 after disabling the console. */
+        if (s->irq_cpu || !value) {
             s->con1 = value;
             wl83_uart_accept_input(s);
             return MEMTX_OK;
