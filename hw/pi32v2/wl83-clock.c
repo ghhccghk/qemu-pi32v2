@@ -28,6 +28,9 @@ enum {
     DMC_PLL_CON = 0x34,
     DMC_PLL_NR = 0x3c,
     DMC_SIZE = 0x40,
+    VDOCK_BASE = 0x00fe0b00,
+    VDOCK_WORDS = 2,
+    VDOCK_CONFIG_MASK = 0xff | BIT(9) | BIT(10),
     LRCT_BASE = 0x00fc3400,
     LRCT_NUM = 4,
     LRCT_ENABLE = BIT(0),
@@ -41,6 +44,7 @@ typedef struct WL83Clock {
     MemoryRegion sfc_iomem;
     MemoryRegion pll0_iomem;
     MemoryRegion dmc_iomem;
+    MemoryRegion vdock_iomem;
     MemoryRegion lrct_iomem;
     uint32_t sys_con1;
     uint32_t pwr_con;
@@ -57,6 +61,8 @@ typedef struct WL83Clock {
     uint32_t dmc_sdr_con0;
     uint32_t dmc_pll_con;
     uint32_t dmc_pll_nr;
+    uint32_t vdock_config[VDOCK_WORDS];
+    bool vdock_written[VDOCK_WORDS];
     uint32_t lrct_con;
     uint32_t lrct_num;
 } WL83Clock;
@@ -270,6 +276,52 @@ static const MemoryRegionOps wl83_dmc_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static MemTxResult wl83_vdock_read(void *opaque, hwaddr addr, uint64_t *value,
+                                   unsigned size, MemTxAttrs attrs)
+{
+    WL83Clock *s = opaque;
+    unsigned index = addr / sizeof(s->vdock_config[0]);
+
+    if (!s->vdock_written[index]) {
+        qemu_log_mask(LOG_UNIMP, "wl83-vdock: unknown initial value at %#"
+                      HWADDR_PRIx "\n", VDOCK_BASE + addr);
+        return MEMTX_ERROR;
+    }
+    *value = s->vdock_config[index];
+    return MEMTX_OK;
+}
+
+static MemTxResult wl83_vdock_write(void *opaque, hwaddr addr, uint64_t value,
+                                    unsigned size, MemTxAttrs attrs)
+{
+    WL83Clock *s = opaque;
+    unsigned index = addr / sizeof(s->vdock_config[0]);
+
+    if (value & ~((uint64_t)VDOCK_CONFIG_MASK)) {
+        qemu_log_mask(LOG_UNIMP, "wl83-vdock: unsupported control bits %#"
+                      PRIx64 " at %#" HWADDR_PRIx "\n", value,
+                      VDOCK_BASE + addr);
+        return MEMTX_ERROR;
+    }
+    /*
+     * The SDK first clears PUB_CON and EVA_CON, then updates the source,
+     * divider and bits 9 and 10 with read-modify-write operations. Keep
+     * that configuration available for readback. Clock outputs are pending
+     * hardware evidence.
+     */
+    s->vdock_config[index] = value;
+    s->vdock_written[index] = true;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_vdock_ops = {
+    .read_with_attrs = wl83_vdock_read,
+    .write_with_attrs = wl83_vdock_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 static uint64_t wl83_lrct_read(void *opaque, hwaddr addr, unsigned size)
 {
     WL83Clock *s = opaque;
@@ -329,6 +381,7 @@ static void wl83_clock_reset(void *opaque)
     s->dmc_sdr_con0 = 0;
     s->dmc_pll_con = 0;
     s->dmc_pll_nr = 0;
+    memset(s->vdock_written, 0, sizeof(s->vdock_written));
     s->lrct_con = 0;
     s->lrct_num = 0;
 }
@@ -349,6 +402,9 @@ void wl83_clock_init(void)
     memory_region_init_io(&s->dmc_iomem, NULL, &wl83_dmc_ops, s,
                           "wl83-dmc", DMC_SIZE);
     memory_region_add_subregion(get_system_memory(), DMC_BASE, &s->dmc_iomem);
+    memory_region_init_io(&s->vdock_iomem, NULL, &wl83_vdock_ops, s, "wl83-vdock",
+                          sizeof(s->vdock_config));
+    memory_region_add_subregion(get_system_memory(), VDOCK_BASE, &s->vdock_iomem);
     memory_region_init_io(&s->lrct_iomem, NULL, &wl83_lrct_ops, s,
                           "wl83-lrct", 8);
     memory_region_add_subregion(get_system_memory(), LRCT_BASE, &s->lrct_iomem);
