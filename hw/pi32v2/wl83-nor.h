@@ -4,12 +4,13 @@
 
 typedef struct WL83NorMapping {
     size_t xip_size;
-    uint32_t vm_address;
-    uint32_t vm_offset;
-    uint32_t vm_size;
+    uint32_t raw_address;
+    uint32_t raw_offset;
+    uint32_t raw_size;
 } WL83NorMapping;
 
 const char *wl83_nor_flash_type(int64_t size);
-uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp);
+uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
+                       uint64_t sdram_size, Error **errp);
 
 #endif

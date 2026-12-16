@@ -14,6 +14,8 @@
 #define WL83_MIN_XIP_SIZE 0x40000
 #define WL83_RECORD_SIZE 32
 #define WL83_DIRECTORY_KEY 0xffff
+#define WL83_LZ4_HEADER_SIZE 16
+#define WL83_LZ4_STAGING_ADDRESS 0x0010b000
 
 const char *wl83_nor_flash_type(int64_t size)
 {
@@ -22,8 +24,14 @@ const char *wl83_nor_flash_type(int64_t size)
         return "w25q80bl";
     case 2 * MiB:
         return "s25fl016k";
+    case 4 * MiB:
+        return "w25q32";
     case 8 * MiB:
         return "w25q64";
+    case 16 * MiB:
+        return "is25lp128";
+    case 32 * MiB:
+        return "w25q256";
     default:
         return NULL;
     }
@@ -49,7 +57,105 @@ static bool wl83_nor_check_record(const uint8_t *bytes, Error **errp)
     return true;
 }
 
-uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
+/* Accumulate an LZ4 length, bounded by the remaining output capacity. */
+static bool wl83_lz4_length(const uint8_t **src, const uint8_t *end,
+                            size_t available, size_t *length)
+{
+    unsigned extension;
+
+    if (*length > available) {
+        return false;
+    }
+    if (*length < 15) {
+        return true;
+    }
+    do {
+        if (*src == end) {
+            return false;
+        }
+        extension = *(*src)++;
+        if (extension > available - *length) {
+            return false;
+        }
+        *length += extension;
+    } while (extension == 255);
+    return true;
+}
+
+static bool wl83_lz4_decode(const uint8_t *src, size_t src_size,
+                            uint8_t *dst, size_t dst_size)
+{
+    const uint8_t *end = src + src_size;
+    size_t written = 0;
+
+    while (src < end) {
+        uint8_t token = *src++;
+        size_t literals = token >> 4;
+        size_t match = token & 15;
+        uint16_t offset;
+
+        if (!wl83_lz4_length(&src, end, dst_size - written, &literals) ||
+            literals > end - src) {
+            return false;
+        }
+        memcpy(dst + written, src, literals);
+        src += literals;
+        written += literals;
+        if (src == end) {
+            return written == dst_size;
+        }
+        if (end - src < 2 || dst_size - written < 4) {
+            return false;
+        }
+        offset = lduw_le_p(src);
+        src += 2;
+        if (!offset || offset > written ||
+            !wl83_lz4_length(&src, end, dst_size - written - 4, &match)) {
+            return false;
+        }
+        match += 4;
+        /* The match may refer to bytes produced by this same copy. */
+        for (size_t i = 0; i < match; i++) {
+            dst[written + i] = dst[written + i - offset];
+        }
+        written += match;
+    }
+    return false;
+}
+
+static bool wl83_nor_load_sdram(const uint8_t *app, size_t app_size,
+                                uint32_t entry, uint32_t sdram_base,
+                                uint64_t sdram_size, Error **errp)
+{
+    g_autofree uint8_t *plain = NULL;
+    uint32_t size, offset;
+
+    /* Legacy SDK uboot_lz4.exe emits this header when no dictionary is used. */
+    if (app_size <= WL83_LZ4_HEADER_SIZE || ldl_le_p(app) ||
+        ldl_le_p(app + 4) || ldl_le_p(app + 8) != WL83_LZ4_STAGING_ADDRESS) {
+        error_setg(errp, "wl83-nor: unsupported SDRAM LZ4 application header");
+        return false;
+    }
+    size = ldl_le_p(app + 12);
+    offset = entry - sdram_base;
+    if (entry < sdram_base || offset >= sdram_size || size < 2 ||
+        size > sdram_size - offset) {
+        error_setg(errp, "wl83-nor: SDRAM application is outside configured RAM");
+        return false;
+    }
+    plain = g_malloc(size);
+    if (!wl83_lz4_decode(app + WL83_LZ4_HEADER_SIZE,
+                         app_size - WL83_LZ4_HEADER_SIZE, plain, size)) {
+        error_setg(errp, "wl83-nor: invalid SDRAM LZ4 application data");
+        return false;
+    }
+    /* Restore the unpacked payload on reset before running the SDK entry. */
+    rom_add_blob_fixed("wl83-nor.sdram", plain, size, entry);
+    return true;
+}
+
+uint32_t wl83_nor_load(WL83NorMapping *mapping, uint32_t sdram_base,
+                       uint64_t sdram_size, Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
@@ -58,7 +164,7 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
     uint8_t *mapped;
     uint32_t flash_base = 0, entry, area_size, app_offset, app_size;
     size_t nor_size, mapped_size;
-    bool found = false;
+    bool found = false, compressed;
     int64_t length;
     int ret;
 
@@ -74,7 +180,7 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
     }
     if (!wl83_nor_flash_type(length)) {
         error_setg(errp,
-                   "wl83-nor: boot-nor requires a 1, 2 or 8 MiB SDK NOR image");
+                   "wl83-nor: boot-nor requires a 1, 2, 4, 8, 16 or 32 MiB SDK NOR image");
         return 0;
     }
     nor_size = length;
@@ -124,8 +230,11 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
         !wl83_nor_check_record(mapped + WL83_RECORD_SIZE, errp)) {
         return 0;
     }
+    compressed = !memcmp(mapped + WL83_RECORD_SIZE + 16,
+                         "app.lz4", sizeof("app.lz4"));
     if (memcmp(mapped + 16, "app_area_head", sizeof("app_area_head")) ||
-        memcmp(mapped + WL83_RECORD_SIZE + 16, "app.bin", sizeof("app.bin"))) {
+        (!compressed && memcmp(mapped + WL83_RECORD_SIZE + 16,
+                               "app.bin", sizeof("app.bin")))) {
         error_setg(errp, "wl83-nor: unsupported SDK application directory");
         return 0;
     }
@@ -141,7 +250,7 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
     if (app_offset < 2 * WL83_RECORD_SIZE ||
         app_offset > area_size || app_size > area_size - app_offset ||
         app_size < 2 || (entry & 1) ||
-        entry != WL83_XIP_BASE + app_offset) {
+        (!compressed && entry != WL83_XIP_BASE + app_offset)) {
         error_setg(errp,
                    "wl83-nor: invalid application entry or payload range");
         return 0;
@@ -168,11 +277,11 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
             error_setg(errp, "wl83-nor: invalid VM partition range");
             return 0;
         }
-        /* Include SDK resources, ending before the live VM window. */
+        /* SDK resources end where the live no-decode NOR tail begins. */
         mapped_size = vm_start - flash_base;
-        mapping->vm_address = WL83_XIP_BASE + vm_start - flash_base;
-        mapping->vm_offset = vm_start;
-        mapping->vm_size = vm_size;
+        mapping->raw_address = WL83_XIP_BASE + mapped_size;
+        mapping->raw_offset = vm_start;
+        mapping->raw_size = nor_size - vm_start;
         break;
     }
     for (size_t offset = 2 * WL83_RECORD_SIZE; offset < mapped_size;
@@ -182,6 +291,11 @@ uint32_t wl83_nor_load_xip(WL83NorMapping *mapping, Error **errp)
     if (lduw_le_p(mapped + WL83_RECORD_SIZE + 2) !=
         crc_ccitt_false(0, mapped + app_offset, app_size)) {
         error_setg(errp, "wl83-nor: application payload CRC mismatch");
+        return 0;
+    }
+    if (compressed && !wl83_nor_load_sdram(mapped + app_offset, app_size,
+                                           entry, sdram_base, sdram_size,
+                                           errp)) {
         return 0;
     }
     rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);

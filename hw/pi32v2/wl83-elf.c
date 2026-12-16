@@ -9,6 +9,9 @@
 #include "elf.h"
 #include "exec/target_page.h"
 #include "qapi/error.h"
+#include "qapi/qapi-builtin-type-infos.h"
+#include "qapi/qapi-builtin-visit.h"
+#include "qapi/visitor.h"
 #include "cpu.h"
 #include "hw/block/flash.h"
 #include "hw/core/boards.h"
@@ -26,6 +29,7 @@
 #include "wl83-uart.h"
 
 #define WL83_ELF_EMACHINE 0x00f1
+#define WL83_XIP_MAX_SIZE (32 * MiB)
 #define WL83_VIDEO_DMA_BASE 0x07f80000
 #define WL83_SDRAM_BASE 0x18000000
 #define WL83_SDRAM_DMA_BASE 0x1c000000
@@ -92,7 +96,7 @@ struct WL83ELFMachineState {
     WL83HandoffRegister sfctz_ndec_eadr;
     DeviceState *nor_flash;
     WL83NorMapping nor_mapping;
-    MemoryRegion nor_vm;
+    MemoryRegion nor_raw;
     WL83HandoffRegister wla_con0;
     MemoryRegion adc;
     CPUState *adc_irq_cpu;
@@ -111,6 +115,7 @@ struct WL83ELFMachineState {
     uint32_t boot_info_addr;
     uint32_t cpu1_ssp;
     uint32_t xip_entry;
+    uint64_t xip_size;
     bool boot_nor;
     int lock_owner;
 };
@@ -234,7 +239,8 @@ typedef struct WL83ELFBoot {
     WL83ELFMachineState *machine;
 } WL83ELFBoot;
 
-static bool wl83_elf_check(const char *path, Error **errp)
+static bool wl83_elf_check(const char *path, size_t ram_size,
+                           size_t *code_size, Error **errp)
 {
     g_autoptr(GError) map_error = NULL;
     g_autoptr(GMappedFile) file = g_mapped_file_new(path, false, &map_error);
@@ -243,6 +249,9 @@ static bool wl83_elf_check(const char *path, Error **errp)
     size_t length;
     uint32_t phoff, entry;
     unsigned phnum;
+    const struct WL83ELFRegion sdram = {
+        .base = WL83_SDRAM_BASE, .size = ram_size, .executable = true,
+    };
     bool valid_entry = false;
 
     if (!file) {
@@ -272,6 +281,7 @@ static bool wl83_elf_check(const char *path, Error **errp)
         Elf32_Phdr ph;
         uint32_t offset, addr, filesz, memsz, flags;
         const struct WL83ELFRegion *region = NULL;
+        uint64_t end;
 
         memcpy(&ph, bytes + phoff + i * sizeof(ph), sizeof(ph));
         if (ldl_le_p(&ph.p_type) != PT_LOAD) {
@@ -289,13 +299,21 @@ static bool wl83_elf_check(const char *path, Error **errp)
         if (!memsz) {
             continue;
         }
-        for (unsigned j = 0; j < ARRAY_SIZE(wl83_elf_regions); j++) {
+        end = (uint64_t)addr + memsz;
+        if (addr >= sdram.base && end <= (uint64_t)sdram.base + sdram.size) {
+            region = &sdram;
+        }
+        for (unsigned j = 0; !region && j < ARRAY_SIZE(wl83_elf_regions); j++) {
             const struct WL83ELFRegion *candidate = &wl83_elf_regions[j];
 
-            if (addr >= candidate->base &&
-                (uint64_t)addr + memsz <= candidate->base + candidate->size) {
+            size_t limit = j == WL83_CODE ? WL83_XIP_MAX_SIZE : candidate->size;
+
+            if (addr >= candidate->base && end <= candidate->base + limit) {
                 region = candidate;
-                break;
+                if (j == WL83_CODE) {
+                    *code_size = MAX(*code_size, ROUND_UP(end - candidate->base,
+                                                        TARGET_PAGE_SIZE));
+                }
             }
         }
         if (!region || (region->readonly && (flags & PF_W)) ||
@@ -377,13 +395,13 @@ static void wl83_handoff_init(WL83HandoffRegister *reg, const char *name,
     qemu_register_reset(wl83_handoff_reset, reg);
 }
 
-static MemTxResult wl83_nor_vm_read(void *opaque, hwaddr addr, uint64_t *value,
-                                    unsigned size, MemTxAttrs attrs)
+static MemTxResult wl83_nor_raw_read(void *opaque, hwaddr addr, uint64_t *value,
+                                     unsigned size, MemTxAttrs attrs)
 {
     WL83ELFMachineState *s = opaque;
     const WL83NorMapping *mapping = &s->nor_mapping;
-    hwaddr address = mapping->vm_address + addr;
-    uint32_t offset = mapping->vm_offset + addr;
+    hwaddr address = mapping->raw_address + addr;
+    uint32_t offset = mapping->raw_offset + addr;
     uint8_t bytes[8] = { 0 };
 
     if (!s->sfctz_ndec_sadr.initialized || !s->sfctz_ndec_eadr.initialized ||
@@ -398,20 +416,20 @@ static MemTxResult wl83_nor_vm_read(void *opaque, hwaddr addr, uint64_t *value,
     return MEMTX_OK;
 }
 
-static bool wl83_nor_vm_accepts(void *opaque, hwaddr addr, unsigned size,
-                                bool is_write, MemTxAttrs attrs)
+static bool wl83_nor_raw_accepts(void *opaque, hwaddr addr, unsigned size,
+                                 bool is_write, MemTxAttrs attrs)
 {
     return !is_write;
 }
 
-static const MemoryRegionOps wl83_nor_vm_ops = {
-    .read_with_attrs = wl83_nor_vm_read,
+static const MemoryRegionOps wl83_nor_raw_ops = {
+    .read_with_attrs = wl83_nor_raw_read,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .valid = {
         .min_access_size = 1,
         .max_access_size = 8,
         .unaligned = true,
-        .accepts = wl83_nor_vm_accepts,
+        .accepts = wl83_nor_raw_accepts,
     },
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
@@ -506,9 +524,6 @@ static void wl83_elf_init(MachineState *machine)
                      "or a raw XIP image when xip-entry is set");
         exit(EXIT_FAILURE);
     }
-    if (!s->boot_nor && !s->xip_entry && !wl83_elf_check(path, &error_fatal)) {
-        return;
-    }
     if (s->cpu1_ssp && machine->smp.cpus < 2) {
         error_report("wl83-elf: boot-handoff CPU1 stack requires -smp 2");
         exit(EXIT_FAILURE);
@@ -517,8 +532,19 @@ static void wl83_elf_init(MachineState *machine)
         error_report("wl83-elf: SDRAM would overlap its non-cached alias");
         exit(EXIT_FAILURE);
     }
+    if (s->xip_size && (s->boot_nor || s->xip_entry)) {
+        error_report("wl83-elf: xip-size requires an ELF -kernel");
+        exit(EXIT_FAILURE);
+    }
+    if (!s->boot_nor && !s->xip_entry) {
+        if (!wl83_elf_check(path, machine->ram_size, &code_size, &error_fatal)) {
+            return;
+        }
+        code_size = MAX(code_size, ROUND_UP(s->xip_size, TARGET_PAGE_SIZE));
+    }
     if (s->boot_nor) {
-        boot->entry = wl83_nor_load_xip(&s->nor_mapping, &error_fatal);
+        boot->entry = wl83_nor_load(&s->nor_mapping, WL83_SDRAM_BASE,
+                                    machine->ram_size, &error_fatal);
         code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
                                            TARGET_PAGE_SIZE));
     }
@@ -606,12 +632,6 @@ static void wl83_elf_init(MachineState *machine)
                                     WL83_PMU_BASE + i * WL83_CORE_STRIDE,
                                     &pmu->iomem);
     }
-    wl83_dcp_init(wl83_elf_regions[WL83_RAM0].base,
-                  wl83_elf_regions[WL83_RAM0].size,
-                  wl83_elf_regions[WL83_CODE].base,
-                  code_size,
-                  WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
-                  WL83_SDRAM_DMA_BASE, machine->ram_size);
     wl83_crc_init();
     s->p33 = wl83_p33_init(s->mclr,
                           s->efuse_configured ? s->efuse_pages : NULL);
@@ -642,14 +662,19 @@ static void wl83_elf_init(MachineState *machine)
     if (s->secondary) {
         wl83_core_init(s->secondary);
     }
+    wl83_dcp_init(boot->cpu, wl83_elf_regions[WL83_RAM0].base,
+                  wl83_elf_regions[WL83_RAM0].size,
+                  wl83_elf_regions[WL83_CODE].base, code_size,
+                  WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
+                  WL83_SDRAM_BASE, WL83_SDRAM_DMA_BASE, machine->ram_size);
     wl83_gpio_init(wl83_spitz_init(&s->nor_flash));
-    if (s->nor_mapping.vm_size) {
+    if (s->nor_mapping.raw_size) {
         /* SDK writes use SPITZ; the no-decode window reads the same array. */
-        memory_region_init_io(&s->nor_vm, OBJECT(s), &wl83_nor_vm_ops, s,
-                              "wl83-nor.vm", s->nor_mapping.vm_size);
+        memory_region_init_io(&s->nor_raw, OBJECT(s), &wl83_nor_raw_ops, s,
+                              "wl83-nor.raw", s->nor_mapping.raw_size);
         memory_region_add_subregion_overlap(get_system_memory(),
-                                            s->nor_mapping.vm_address,
-                                            &s->nor_vm, 1);
+                                            s->nor_mapping.raw_address,
+                                            &s->nor_raw, 1);
     }
     wl83_uart_init(boot->cpu);
     qemu_register_reset(wl83_elf_reset, boot);
@@ -816,6 +841,29 @@ static void wl83_elf_set_xip_entry(Object *obj, const char *value, Error **errp)
     s->xip_entry = entry;
 }
 
+static void wl83_elf_get_xip_size(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    uint64_t size = WL83_ELF_MACHINE(obj)->xip_size;
+
+    visit_type_size(v, name, &size, errp);
+}
+
+static void wl83_elf_set_xip_size(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    uint64_t size;
+
+    if (!visit_type_size(v, name, &size, errp)) {
+        return;
+    }
+    if (size > WL83_XIP_MAX_SIZE) {
+        error_setg(errp, "xip-size must be at most 32 MiB");
+        return;
+    }
+    WL83_ELF_MACHINE(obj)->xip_size = size;
+}
+
 static void wl83_elf_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -850,6 +898,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_xip_entry);
     object_class_property_set_description(oc, "xip-entry",
         "Entry address for a raw -kernel image mapped at 0x08000000 (0 for ELF)");
+    object_class_property_add(oc, "xip-size", "size", &size_type_info,
+                              wl83_elf_get_xip_size,
+                              wl83_elf_set_xip_size, NULL, NULL);
+    object_class_property_set_description(oc, "xip-size",
+        "Minimum ELF XIP window size for packed application data (bytes)");
     object_class_property_add_bool(oc, "boot-nor", wl83_elf_get_boot_nor,
                                    wl83_elf_set_boot_nor);
     object_class_property_set_description(oc, "boot-nor",
