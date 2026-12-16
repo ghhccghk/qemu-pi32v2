@@ -627,7 +627,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         break;
     }
-    case PI32V2_ZERO_ST_W_SP_PAR:
+    case PI32V2_ZERO_ST_W_PAR:
     case PI32V2_ZERO_PAIR_ST_W_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
