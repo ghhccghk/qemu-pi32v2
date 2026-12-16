@@ -31,6 +31,9 @@ enum {
     VDOCK_BASE = 0x00fe0b00,
     VDOCK_WORDS = 2,
     VDOCK_CONFIG_MASK = 0xff | BIT(9) | BIT(10),
+    DSI_PHY_CON0 = 0x00f4c8c8,
+    DSI_PHY_STARTUP_MASK = 0x0003ffff,
+    DSI_PHY_TRIM_DEFAULT = 0x00020530,
     LRCT_BASE = 0x00fc3400,
     LRCT_NUM = 4,
     LRCT_ENABLE = BIT(0),
@@ -45,6 +48,7 @@ typedef struct WL83Clock {
     MemoryRegion pll0_iomem;
     MemoryRegion dmc_iomem;
     MemoryRegion vdock_iomem;
+    MemoryRegion dsi_phy_iomem;
     MemoryRegion lrct_iomem;
     uint32_t sys_con1;
     uint32_t pwr_con;
@@ -63,6 +67,7 @@ typedef struct WL83Clock {
     uint32_t dmc_pll_nr;
     uint32_t vdock_config[VDOCK_WORDS];
     bool vdock_written[VDOCK_WORDS];
+    uint32_t dsi_phy_con0;
     uint32_t lrct_con;
     uint32_t lrct_num;
 } WL83Clock;
@@ -322,6 +327,35 @@ static const MemoryRegionOps wl83_vdock_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static uint64_t wl83_dsi_phy_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83Clock *s = opaque;
+
+    return s->dsi_phy_con0;
+}
+
+static MemTxResult wl83_dsi_phy_write(void *opaque, hwaddr addr, uint64_t value,
+                                     unsigned size, MemTxAttrs attrs)
+{
+    WL83Clock *s = opaque;
+
+    if (value & ~((uint64_t)DSI_PHY_STARTUP_MASK)) {
+        qemu_log_mask(LOG_UNIMP, "wl83-dsi-phy: unsupported CON0 bits 0x%"
+                      PRIx64 "\n", value);
+        return MEMTX_ERROR;
+    }
+    s->dsi_phy_con0 = value;
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps wl83_dsi_phy_ops = {
+    .read = wl83_dsi_phy_read,
+    .write_with_attrs = wl83_dsi_phy_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
 static uint64_t wl83_lrct_read(void *opaque, hwaddr addr, unsigned size)
 {
     WL83Clock *s = opaque;
@@ -382,6 +416,8 @@ static void wl83_clock_reset(void *opaque)
     s->dmc_pll_con = 0;
     s->dmc_pll_nr = 0;
     memset(s->vdock_written, 0, sizeof(s->vdock_written));
+    /* SDK trim defaults with the four analog supplies disabled. */
+    s->dsi_phy_con0 = DSI_PHY_TRIM_DEFAULT;
     s->lrct_con = 0;
     s->lrct_num = 0;
 }
@@ -405,6 +441,10 @@ void wl83_clock_init(void)
     memory_region_init_io(&s->vdock_iomem, NULL, &wl83_vdock_ops, s, "wl83-vdock",
                           sizeof(s->vdock_config));
     memory_region_add_subregion(get_system_memory(), VDOCK_BASE, &s->vdock_iomem);
+    memory_region_init_io(&s->dsi_phy_iomem, NULL, &wl83_dsi_phy_ops, s,
+                          "wl83-dsi-phy-con0", sizeof(s->dsi_phy_con0));
+    memory_region_add_subregion(get_system_memory(), DSI_PHY_CON0,
+                                &s->dsi_phy_iomem);
     memory_region_init_io(&s->lrct_iomem, NULL, &wl83_lrct_ops, s,
                           "wl83-lrct", 8);
     memory_region_add_subregion(get_system_memory(), LRCT_BASE, &s->lrct_iomem);
