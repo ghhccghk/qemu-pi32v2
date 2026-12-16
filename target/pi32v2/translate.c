@@ -544,6 +544,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_MOV_ST_W_PAR:
+    case PI32V2_MOV_SP_ST_W_PAR:
     case PI32V2_MOV_ST_B_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
         bool post = store.op == PI32V2_ST_B_POST;
@@ -555,7 +556,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                         post ? regs[store.rs] : gen_address(store);
 
         /* The store reads the registers before the paired writeback. */
-        tcg_gen_mov_i32(moved, regs[insn.rs]);
+        tcg_gen_mov_i32(moved, insn.op == PI32V2_MOV_SP_ST_W_PAR ?
+                        sp : regs[insn.rs]);
         tcg_gen_qemu_st_i32(regs[store.rd], addr, 0, op);
         if (post) {
             tcg_gen_addi_i32(addr, addr, store.imm);

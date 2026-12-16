@@ -31,6 +31,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xffc0, PI32V2_LI_U32, 6 },
     { 0xffff, 0xe060, PI32V2_LI_U32, 4 },
     { 0xffff, 0xf060, PI32V2_LI_MODIMM_MEM_PAR, 6 },
+    { 0xffff, 0xf064, PI32V2_MOV_SP_ST_W_PAR, 6 },
     { 0xffff, 0xe53f, PI32V2_FADD, 4 },
     { 0xffff, 0xf53f, PI32V2_FADD, 6 },
     { 0xe088, 0x4000, PI32V2_BEQZ, 2 },
@@ -1153,6 +1154,15 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.rd = words[1] >> 12;
             insn.imm = words[1] & 0xfff;
         }
+        break;
+    case PI32V2_MOV_SP_ST_W_PAR:
+        if ((words[1] & 0x0fff) != 0x0e00 ||
+            (words[2] & 0xe0d0) != 0x2080) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        insn.rd = words[1] >> 12;
+        insn.extra = words[2];
         break;
     case PI32V2_MOV_RETS:
         switch (words[1] & 0x0fff) {
