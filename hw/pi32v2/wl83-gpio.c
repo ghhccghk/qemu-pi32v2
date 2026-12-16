@@ -10,6 +10,7 @@ typedef struct WL83GPIORegister {
     MemoryRegion iomem;
     uint32_t words[12];
     qemu_irq flash_cs;
+    uint32_t cs_mask;
 } WL83GPIORegister;
 
 typedef struct WL83GPIOInput {
@@ -147,8 +148,9 @@ static void wl83_gpio_write(void *opaque, hwaddr addr, uint64_t value,
 
     reg->words[addr / sizeof(uint32_t)] = value;
     if (reg->flash_cs && addr <= 4) {
-        /* PORTTZ.DIR bit 0 is clear when its OUT bit drives CS. */
-        qemu_set_irq(reg->flash_cs, (reg->words[0] | reg->words[1]) & 1);
+        /* DIR is clear when the corresponding OUT bit drives CS. */
+        qemu_set_irq(reg->flash_cs,
+                     !!((reg->words[0] | reg->words[1]) & reg->cs_mask));
     }
 }
 
@@ -168,12 +170,13 @@ static void wl83_gpio_reset(void *opaque)
     qemu_irq_raise(reg->flash_cs);
 }
 
-void wl83_gpio_init(qemu_irq flash_cs)
+void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs)
 {
     static const struct {
         hwaddr address;
         unsigned size;
         const char *name;
+        bool spi1_only;
     } registers[] = {
         /* WL83.h: OUT through SPL, plus CON for the USB banks. */
         { 0x00fc7104, 0x2c, "wl83-porta" },
@@ -187,13 +190,25 @@ void wl83_gpio_init(qemu_irq flash_cs)
         { 0x00fc6818, 4, "wl83-omap.pa6" },
         { 0x00fc68bc, 4, "wl83-omap.pd1" },
         { 0x00fc6c84, 4, "wl83-imap.uart1-rx" },
+        { 0x00fc6c48, 4, "wl83-imap.spi1-clk", true },
+        { 0x00fc6c4c, 4, "wl83-imap.spi1-da0", true },
+        { 0x00fc6c50, 4, "wl83-imap.spi1-da1", true },
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {
-        WL83GPIORegister *reg = g_new0(WL83GPIORegister, 1);
+        WL83GPIORegister *reg;
+
+        if (registers[i].spi1_only && !spi1_cs) {
+            continue;
+        }
+        reg = g_new0(WL83GPIORegister, 1);
 
         if (registers[i].address == 0x00fe0228) {
             reg->flash_cs = flash_cs;
+            reg->cs_mask = BIT(0);
+        } else if (registers[i].address == 0x00fc7104) {
+            reg->flash_cs = spi1_cs;
+            reg->cs_mask = BIT(1);
         }
         memory_region_init_io(&reg->iomem, NULL, &wl83_gpio_ops, reg,
                               registers[i].name, registers[i].size);

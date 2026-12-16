@@ -25,6 +25,7 @@
 #include "wl83-gpio.h"
 #include "wl83-p33.h"
 #include "wl83-spitz.h"
+#include "wl83-spi1.h"
 #include "wl83-nor.h"
 #include "wl83-uart.h"
 
@@ -121,6 +122,7 @@ struct WL83ELFMachineState {
     uint32_t xip_entry;
     uint64_t xip_size;
     bool boot_nor;
+    bool spi1_flash;
     int lock_owner;
 };
 
@@ -518,6 +520,7 @@ static void wl83_elf_init(MachineState *machine)
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
     size_t code_size = wl83_elf_regions[WL83_CODE].size;
     ssize_t size;
+    qemu_irq spi1_cs = NULL;
 
     if (s->boot_nor && (path || s->xip_entry)) {
         error_report("wl83-elf: boot-nor conflicts with -kernel and xip-entry");
@@ -530,6 +533,10 @@ static void wl83_elf_init(MachineState *machine)
     }
     if (s->cpu1_ssp && machine->smp.cpus < 2) {
         error_report("wl83-elf: boot-handoff CPU1 stack requires -smp 2");
+        exit(EXIT_FAILURE);
+    }
+    if (s->spi1_flash && machine->smp.cpus < 2) {
+        error_report("wl83-elf: spi1-flash requires -smp 2");
         exit(EXIT_FAILURE);
     }
     if (machine->ram_size > WL83_SDRAM_DMA_BASE - WL83_SDRAM_BASE) {
@@ -671,7 +678,11 @@ static void wl83_elf_init(MachineState *machine)
                   wl83_elf_regions[WL83_CODE].base, code_size,
                   WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
                   WL83_SDRAM_BASE, WL83_SDRAM_DMA_BASE, machine->ram_size);
-    wl83_gpio_init(wl83_spitz_init(&s->nor_flash));
+    if (s->spi1_flash) {
+        spi1_cs = wl83_spi1_init(s->secondary, wl83_elf_regions[WL83_RAM0].base,
+                                wl83_elf_regions[WL83_RAM0].size);
+    }
+    wl83_gpio_init(wl83_spitz_init(&s->nor_flash), spi1_cs);
     s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
                                           s->gpio_inputs_configured,
                                           s->gpio_porta, s->gpio_portc);
@@ -876,6 +887,16 @@ static void wl83_elf_set_boot_nor(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->boot_nor = value;
 }
 
+static bool wl83_elf_get_spi1_flash(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->spi1_flash;
+}
+
+static void wl83_elf_set_spi1_flash(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->spi1_flash = value;
+}
+
 static void wl83_elf_set_xip_entry(Object *obj, const char *value, Error **errp)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
@@ -961,6 +982,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_boot_nor);
     object_class_property_set_description(oc, "boot-nor",
         "Direct application boot from a key-0xffff SDK NOR image on MTD");
+    object_class_property_add_bool(oc, "spi1-flash", wl83_elf_get_spi1_flash,
+                                   wl83_elf_set_spi1_flash);
+    object_class_property_set_description(oc, "spi1-flash",
+        "Connect an independent W25Q64 to SPI1 with PA01 chip select");
 }
 
 static const TypeInfo wl83_elf_machine_type = {

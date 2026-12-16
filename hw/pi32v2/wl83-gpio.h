@@ -4,7 +4,7 @@
 
 #include "hw/core/irq.h"
 
-void wl83_gpio_init(qemu_irq flash_cs);
+void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs);
 typedef struct WL83GPIOInputs WL83GPIOInputs;
 
 WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
