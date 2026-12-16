@@ -1218,6 +1218,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         case 0x6080:
             break;
         default:
+            if ((words[1] & 0xe0d0) == 0x2080) {
+                break;
+            }
             /* A stack load may overwrite the add source, but not its result. */
             insn.op = (words[1] & 0xe0d0) == 0x2000 &&
                       (words[1] & 15) != (first & 15) ?
