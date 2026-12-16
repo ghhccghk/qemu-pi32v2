@@ -24,7 +24,19 @@ OBJECT_DECLARE_SIMPLE_TYPE(WL83IIC, WL83_IIC)
 #define IIC_TSU        0x1c
 #define IIC_THD        0x20
 
-#define IIC_DMA_BAUD   0x08
+#define IIC_PIO_BUF    0x04
+#define IIC_PIO_BAUD   0x08
+#define IIC_PIO_ENABLE BIT(0)
+#define IIC_PIO_START  BIT(2)
+#define IIC_PIO_STOP   BIT(3)
+#define IIC_PIO_NACK   BIT(10)
+#define IIC_PIO_CLEAR  BIT(13)
+#define IIC_PIO_DONE   BIT(15)
+#define IIC_PIO_CON_MASK (IIC_PIO_ENABLE | IIC_PIO_START | IIC_PIO_STOP | \
+                          IIC_PIO_NACK)
+/* The SDK writes these bits at open and bit 8 after a TX with STOP. */
+#define IIC_PIO_STOP_STROBE BIT(8)
+#define IIC_PIO_OPEN_STROBES (IIC_PIO_STOP_STROBE | BIT(12))
 
 #define IIC_ENABLE     BIT(1)
 #define IIC_CON_MASK   (BIT(0) | IIC_ENABLE | (3 << 3))
@@ -47,12 +59,23 @@ enum {
     IIC_TASK_RECV_NACK = 9,
 };
 
+typedef struct WL83IICPio {
+    I2CBus *bus;
+    uint32_t con;
+    uint8_t buf;
+    uint8_t baud;
+    uint8_t address;
+    bool read_transfer;
+    bool sent_stop;
+    bool done;
+} WL83IICPio;
+
 struct WL83IIC {
     SysBusDevice parent_obj;
     MemoryRegion mmio;
     I2CBus *bus;
     uint32_t regs[IIC_THD / 4 + 1];
-    uint32_t dma_con[IIC_COUNT - 1];
+    WL83IICPio pio[IIC_COUNT - 1];
     uint8_t active_address;
     bool read_transfer;
     bool selected;
@@ -124,6 +147,108 @@ static MemTxResult wl83_iic_task(WL83IIC *s, uint32_t task)
     return MEMTX_OK;
 }
 
+static MemTxResult wl83_iic_pio_control(WL83IICPio *pio, hwaddr offset,
+                                        uint32_t value)
+{
+    uint32_t strobes = value & IIC_PIO_OPEN_STROBES;
+    uint32_t con = value & IIC_PIO_CON_MASK;
+
+    if (value & ~(IIC_PIO_CON_MASK | IIC_PIO_DONE | IIC_PIO_CLEAR |
+                  IIC_PIO_OPEN_STROBES)) {
+        return wl83_iic_unsupported("PIO configuration", offset, value);
+    }
+
+    if (strobes) {
+        bool opening = strobes == IIC_PIO_OPEN_STROBES &&
+                       !con && (value & IIC_PIO_CLEAR);
+        bool after_stop = strobes == IIC_PIO_STOP_STROBE &&
+                          pio->sent_stop && (con & IIC_PIO_STOP);
+
+        if (!opening && !after_stop) {
+            return wl83_iic_unsupported("PIO control strobe", offset, value);
+        }
+        trace_wl83_iic_pio_strobe(offset / IIC_STRIDE, strobes);
+        pio->sent_stop = false;
+    }
+    if (!(con & IIC_PIO_ENABLE)) {
+        i2c_end_transfer(pio->bus);
+        pio->sent_stop = false;
+    }
+    if (value & IIC_PIO_CLEAR) {
+        pio->done = false;
+    }
+    pio->con = con;
+    return MEMTX_OK;
+}
+
+static MemTxResult wl83_iic_pio_transfer(WL83IICPio *pio, hwaddr offset,
+                                         uint32_t value)
+{
+    bool start = pio->con & IIC_PIO_START;
+    bool stop = pio->con & IIC_PIO_STOP;
+    bool busy = i2c_bus_busy(pio->bus);
+    uint8_t byte = value;
+
+    if (!(pio->con & IIC_PIO_ENABLE) || pio->done || value > UINT8_MAX ||
+        (start && stop)) {
+        return wl83_iic_unsupported("PIO BUF configuration", offset, value);
+    }
+
+    if (start) {
+        if (busy && (byte >> 1) != pio->address) {
+            return wl83_iic_unsupported("PIO readdress on restart", offset,
+                                        value);
+        }
+        pio->address = byte >> 1;
+        pio->read_transfer = byte & 1;
+        if (i2c_start_transfer(pio->bus, pio->address, pio->read_transfer)) {
+            /*
+             * The SDK only tests completion. The AC792N completion and
+             * status after a target NACK have yet to be verified.
+             */
+            return wl83_iic_unsupported("PIO address NACK", offset, value);
+        }
+    } else if (!busy) {
+        return wl83_iic_unsupported("PIO BUF without address", offset, value);
+    } else if (pio->read_transfer) {
+        if (byte != UINT8_MAX) {
+            return wl83_iic_unsupported("PIO receive trigger", offset, value);
+        }
+        byte = i2c_recv(pio->bus);
+        if (pio->con & IIC_PIO_NACK) {
+            i2c_nack(pio->bus);
+        }
+    } else if (i2c_send(pio->bus, byte)) {
+        return wl83_iic_unsupported("PIO data NACK", offset, value);
+    }
+
+    if (stop) {
+        i2c_end_transfer(pio->bus);
+    }
+    pio->sent_stop = stop && !pio->read_transfer;
+    pio->buf = byte;
+    pio->done = true;
+    trace_wl83_iic_pio_done(offset / IIC_STRIDE, pio->con, byte);
+    return MEMTX_OK;
+}
+
+static MemTxResult wl83_iic_pio_read(const WL83IICPio *pio, hwaddr offset,
+                                     uint64_t *value)
+{
+    switch (offset % IIC_STRIDE) {
+    case IIC_CON:
+        *value = pio->con | (pio->done ? IIC_PIO_DONE : 0);
+        return MEMTX_OK;
+    case IIC_PIO_BUF:
+        *value = pio->buf;
+        return MEMTX_OK;
+    case IIC_PIO_BAUD:
+        *value = pio->baud;
+        return MEMTX_OK;
+    }
+    return wl83_iic_unsupported("read", offset, 0);
+}
+
 static MemTxResult wl83_iic_read(void *opaque, hwaddr offset, uint64_t *value,
                                  unsigned size, MemTxAttrs attrs)
 {
@@ -131,17 +256,36 @@ static MemTxResult wl83_iic_read(void *opaque, hwaddr offset, uint64_t *value,
     unsigned index = offset / IIC_STRIDE;
     unsigned reg = offset % IIC_STRIDE;
 
-    if (!index && reg <= IIC_THD) {
+    if (index) {
+        return wl83_iic_pio_read(&s->pio[index - 1], offset, value);
+    }
+
+    if (reg <= IIC_THD) {
         *value = s->regs[reg / 4];
         return MEMTX_OK;
     }
 
-    if (index && (reg == IIC_CON || reg == IIC_DMA_BAUD)) {
-        *value = reg == IIC_CON ? s->dma_con[index - 1] : 0;
-        return MEMTX_OK;
-    }
-
     return wl83_iic_unsupported("read", offset, 0);
+}
+
+static MemTxResult wl83_iic_pio_write(WL83IICPio *pio, hwaddr offset,
+                                      uint64_t value)
+{
+    unsigned reg = offset % IIC_STRIDE;
+
+    switch (reg) {
+    case IIC_CON:
+        return wl83_iic_pio_control(pio, offset, value);
+    case IIC_PIO_BUF:
+        return wl83_iic_pio_transfer(pio, offset, value);
+    case IIC_PIO_BAUD:
+        if (value <= UINT8_MAX) {
+            pio->baud = value;
+            return MEMTX_OK;
+        }
+        break;
+    }
+    return wl83_iic_unsupported("write", offset, value);
 }
 
 static MemTxResult wl83_iic_write(void *opaque, hwaddr offset, uint64_t value,
@@ -152,15 +296,12 @@ static MemTxResult wl83_iic_write(void *opaque, hwaddr offset, uint64_t value,
     unsigned reg = offset % IIC_STRIDE;
     uint32_t clear;
 
-    /* IIC1/2 use a different block. Only the early-init state is modeled. */
     if (index) {
-        if (reg == IIC_CON && value <= 1) {
-            s->dma_con[index - 1] = value;
-        } else if (reg != IIC_DMA_BAUD || value != 0) {
-            return wl83_iic_unsupported("write", offset, value);
+        if ((reg == IIC_CON && value <= 1) ||
+            (reg == IIC_PIO_BAUD && value == 0)) {
+            trace_wl83_iic_init_write(index, reg, value);
         }
-        trace_wl83_iic_init_write(index, reg, value);
-        return MEMTX_OK;
+        return wl83_iic_pio_write(&s->pio[index - 1], offset, value);
     }
 
     switch (reg) {
@@ -216,7 +357,12 @@ static void wl83_iic_reset(DeviceState *dev)
 
     i2c_end_transfer(s->bus);
     memset(s->regs, 0, sizeof(s->regs));
-    memset(s->dma_con, 0, sizeof(s->dma_con));
+    for (size_t i = 0; i < ARRAY_SIZE(s->pio); i++) {
+        I2CBus *bus = s->pio[i].bus;
+
+        i2c_end_transfer(bus);
+        s->pio[i] = (WL83IICPio) { .bus = bus };
+    }
     s->active_address = 0;
     s->read_transfer = false;
     s->selected = false;
@@ -227,6 +373,8 @@ static void wl83_iic_instance_init(Object *obj)
     WL83IIC *s = WL83_IIC(obj);
 
     s->bus = i2c_init_bus(DEVICE(obj), "wl83-iic0");
+    s->pio[0].bus = i2c_init_bus(DEVICE(obj), "wl83-iic1");
+    s->pio[1].bus = i2c_init_bus(DEVICE(obj), "wl83-iic2");
     memory_region_init_io(&s->mmio, obj, &wl83_iic_ops, s, TYPE_WL83_IIC,
                           IIC_STRIDE * IIC_COUNT);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);

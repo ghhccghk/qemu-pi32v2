@@ -7,6 +7,8 @@ wl83_timer5_capture(int level, uint32_t count, int64_t time_ns) "level=%d count=
 wl83_iic_init_write(unsigned index, unsigned offset, uint32_t value) "index=%u offset=0x%02x value=0x%08" PRIx32
 wl83_iic_task(unsigned task, uint8_t address, uint32_t pending) "task=%u address=0x%02x pending=0x%08" PRIx32
 wl83_iic_pending_clear(uint32_t clear, uint32_t pending) "clear=0x%08" PRIx32 " pending=0x%08" PRIx32
+wl83_iic_pio_strobe(unsigned index, uint32_t mask) "index=%u mask=0x%04" PRIx32
+wl83_iic_pio_done(unsigned index, uint32_t con, uint8_t byte) "index=%u con=0x%04" PRIx32 " byte=0x%02" PRIx8
 
 # wl83-ledc.c
 wl83_ledc_frame_start(unsigned channel, uint32_t address, uint32_t bits, uint32_t crc, uint64_t duration_ns) "channel=%u address=0x%08" PRIx32 " bits=%" PRIu32 " crc=0x%04" PRIx32 " duration_ns=%" PRIu64
