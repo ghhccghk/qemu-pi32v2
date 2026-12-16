@@ -14,6 +14,7 @@
 #include "fpu/softfloat.h"
 #include "gdbstub/helpers.h"
 #include "hw/core/sysemu-cpu-ops.h"
+#include "qemu/main-loop.h"
 #include "system/memory.h"
 #include "accel/tcg/cpu-ops.h"
 
@@ -109,12 +110,19 @@ static bool pi32v2_has_work(CPUState *cs)
 {
     CPUArchState *env = cpu_env(cs);
 
-    return (cs->interrupt_request & CPU_INTERRUPT_HARD) &&
+    return qatomic_read(&PI32V2_CPU(cs)->idle_hold) != PI32V2_IDLE_HOLD_ACTIVE &&
+           (cs->interrupt_request & CPU_INTERRUPT_HARD) &&
            (env->icfg & PI32V2_ICFG_GATES) == PI32V2_ICFG_GATES && !env->in_irq;
 }
 
 uint32_t HELPER(pi32v2_fp32)(uint32_t op, uint32_t left, uint32_t right)
 {
+    static const FloatRoundMode signed_rounding[] = {
+        [PI32V2_FTOI_EVEN - PI32V2_FTOI_EVEN] = float_round_nearest_even,
+        [PI32V2_FTOI_TRUNC - PI32V2_FTOI_EVEN] = float_round_to_zero,
+        [PI32V2_FTOI_CEIL - PI32V2_FTOI_EVEN] = float_round_up,
+        [PI32V2_FTOI_FLOOR - PI32V2_FTOI_EVEN] = float_round_down,
+    };
     float_status status = { 0 };
     float32 result;
 
@@ -123,10 +131,29 @@ uint32_t HELPER(pi32v2_fp32)(uint32_t op, uint32_t left, uint32_t right)
     switch (op) {
     case PI32V2_UTOF:
         return uint32_to_float32(left, &status);
+    case PI32V2_ITOF:
+        return int32_to_float32((int32_t)left, &status);
+    case PI32V2_FTOI_EVEN:
+    case PI32V2_FTOI_TRUNC:
+    case PI32V2_FTOI_CEIL:
+    case PI32V2_FTOI_FLOOR:
+        /* PI32V2 selects the signed endpoint using the NaN sign bit. */
+        if (float32_is_any_nan(left)) {
+            return left >> 31 ? INT32_MIN : INT32_MAX;
+        }
+        return float32_to_int32_scalbn(left,
+                                      signed_rounding[op - PI32V2_FTOI_EVEN],
+                                      0, &status);
     case PI32V2_FTOU_TRUNC:
         return left >> 31 ? 0 : float32_to_uint32_round_to_zero(left, &status);
     case PI32V2_FADD:
         result = float32_add(left, right, &status);
+        break;
+    case PI32V2_FSUB:
+        result = float32_sub(left, right, &status);
+        break;
+    case PI32V2_FMUL:
+        result = float32_mul(left, right, &status);
         break;
     case PI32V2_FDIV:
         result = float32_div(left, right, &status);
@@ -137,18 +164,55 @@ uint32_t HELPER(pi32v2_fp32)(uint32_t op, uint32_t left, uint32_t right)
     return float32_is_any_nan(result) ? 0x7f800001 : result;
 }
 
+uint32_t HELPER(pi32v2_fp32_branch)(uint32_t op, uint32_t left,
+                                  uint32_t right)
+{
+    float_status status = { 0 };
+    FloatRelation relation = float32_compare_quiet(left, right, &status);
+
+    switch (op) {
+    case PI32V2_BFLT_RR:
+        return relation == float_relation_less;
+    case PI32V2_BFGE_RR:
+        return relation == float_relation_greater ||
+               relation == float_relation_equal;
+    case PI32V2_BFULT_RR:
+        return relation == float_relation_less ||
+               relation == float_relation_unordered;
+    case PI32V2_BFGT_RR:
+        return relation == float_relation_greater;
+    case PI32V2_BFULE_RR:
+        return relation != float_relation_greater;
+    default:
+        g_assert_not_reached();
+    }
+}
+
 void HELPER(pi32v2_idle)(CPUArchState *env)
 {
     CPUState *cs = env_cpu(env);
     PI32V2CPU *cpu = PI32V2_CPU(cs);
-    bool wake_pending = cpu->idle_wake_pending &&
-                        cpu->idle_wake_pending(cpu->irq_opaque);
+    bool hold, wake_pending;
 
-    if (!cs->singlestep_flags && !wake_pending && !pi32v2_has_work(cs)) {
-        cs->halted = true;
-        cs->exception_index = EXCP_HLT;
-        cpu_loop_exit(cs);
+    if (cs->singlestep_flags) {
+        return;
     }
+
+    bql_lock();
+    hold = qatomic_read(&cpu->idle_hold) == PI32V2_IDLE_HOLD_ARMED;
+    wake_pending = cpu->idle_wake_pending &&
+                   cpu->idle_wake_pending(cpu->irq_opaque);
+    if (!hold && (wake_pending || pi32v2_has_work(cs))) {
+        bql_unlock();
+        return;
+    }
+    if (hold) {
+        qatomic_set(&cpu->idle_hold, PI32V2_IDLE_HOLD_ACTIVE);
+    }
+    cs->halted = true;
+    cs->exception_index = EXCP_HLT;
+    bql_unlock();
+    cpu_loop_exit(cs);
 }
 
 static bool pi32v2_exec_interrupt(CPUState *cs, int interrupt_request)
@@ -300,6 +364,8 @@ static void pi32v2_reset_hold(Object *obj, ResetType type)
     PI32V2CPUClass *pc = PI32V2_CPU_GET_CLASS(obj);
     CPUState *cs = CPU(obj);
     CPUArchState *env = cpu_env(cs);
+
+    qatomic_set(&PI32V2_CPU(cs)->idle_hold, PI32V2_IDLE_HOLD_NONE);
 
     if (pc->parent_phases.hold) {
         pc->parent_phases.hold(obj, type);

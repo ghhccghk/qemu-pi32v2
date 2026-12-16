@@ -28,6 +28,27 @@ static TCGv_i32 gen_nz(TCGv_i32 result)
     return nz;
 }
 
+static void gen_logic(TCGv_i32 dst, TCGv_i32 lhs, TCGv_i32 rhs,
+                      unsigned selector)
+{
+    switch (selector) {
+    case 0:
+        tcg_gen_or_i32(dst, lhs, rhs);
+        break;
+    case 1:
+        tcg_gen_xor_i32(dst, lhs, rhs);
+        break;
+    case 2:
+        tcg_gen_and_i32(dst, lhs, rhs);
+        break;
+    case 3:
+        tcg_gen_andc_i32(dst, lhs, rhs);
+        break;
+    default:
+        g_assert_not_reached();
+    }
+}
+
 static void gen_add_sub_carry(TCGv_i32 dst, TCGv_i32 lhs, TCGv_i32 rhs,
                               bool sub, bool use_carry)
 {
@@ -107,6 +128,14 @@ static void gen_load_post(PI32V2Insn insn, MemOp op)
     }
 }
 
+static void gen_load_pre(PI32V2Insn insn, TCGv_i32 addr, MemOp op)
+{
+    tcg_gen_qemu_ld_i32(regs[insn.rd], addr, 0, op);
+    if (insn.rd != insn.rs) {
+        tcg_gen_mov_i32(regs[insn.rs], addr);
+    }
+}
+
 static TCGv_i32 gen_stack_address(unsigned offset)
 {
     TCGv_i32 addr = tcg_temp_new_i32();
@@ -160,12 +189,20 @@ static void gen_shift(PI32V2Insn insn)
     TCGv_i32 src = regs[insn.rs];
     TCGv_i32 dst = regs[insn.rd];
     TCGv_i32 carry = tcg_temp_new_i32();
-
-    bool left = insn.op == PI32V2_LSL;
+    bool saturate = insn.op == PI32V2_SAT_LSL;
+    bool left = saturate || insn.op == PI32V2_LSL;
 
     tcg_gen_extract_i32(carry, src, left ? 32 - insn.imm : insn.imm - 1, 1);
     tcg_gen_shli_i32(carry, carry, 1);
-    if (insn.op == PI32V2_ASR) {
+    if (saturate) {
+        TCGv_i64 wide = tcg_temp_new_i64();
+
+        tcg_gen_ext_i32_i64(wide, src);
+        tcg_gen_shli_i64(wide, wide, insn.imm);
+        tcg_gen_smin_i64(wide, wide, tcg_constant_i64(INT32_MAX));
+        tcg_gen_smax_i64(wide, wide, tcg_constant_i64(INT32_MIN));
+        tcg_gen_extrl_i64_i32(dst, wide);
+    } else if (insn.op == PI32V2_ASR) {
         unsigned count = MIN(insn.imm, 31);
 
         tcg_gen_sari_i32(dst, src, count);
@@ -181,6 +218,88 @@ static void gen_shift(PI32V2Insn insn)
     tcg_gen_or_i32(flags, flags, gen_nz(dst));
 }
 
+static void gen_madd_pair(PI32V2Insn insn, bool signed_product)
+{
+    TCGv_i64 accumulator = tcg_temp_new_i64();
+    TCGv_i64 lhs = tcg_temp_new_i64();
+    TCGv_i64 rhs = tcg_temp_new_i64();
+    TCGv_i64 product = tcg_temp_new_i64();
+    TCGv_i64 result = tcg_temp_new_i64();
+    TCGv_i64 carry = tcg_temp_new_i64();
+    TCGv_i32 carry32 = tcg_temp_new_i32();
+
+    tcg_gen_concat_i32_i64(accumulator, regs[insn.rd], regs[insn.rd + 1]);
+    if (signed_product) {
+        tcg_gen_ext_i32_i64(lhs, regs[insn.rs]);
+        tcg_gen_ext_i32_i64(rhs, regs[insn.extra]);
+    } else {
+        tcg_gen_extu_i32_i64(lhs, regs[insn.rs]);
+        tcg_gen_extu_i32_i64(rhs, regs[insn.extra]);
+    }
+    tcg_gen_mul_i64(product, lhs, rhs);
+    tcg_gen_add_i64(result, accumulator, product);
+    tcg_gen_setcond_i64(TCG_COND_LTU, carry, result, accumulator);
+    tcg_gen_extrl_i64_i32(carry32, carry);
+    tcg_gen_deposit_i32(flags, flags, carry32, 1, 1);
+    tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], result);
+}
+
+static void gen_pair_shift(PI32V2Insn insn, TCGv_i32 count)
+{
+    TCGv_i64 pair = tcg_temp_new_i64();
+    TCGv_i64 result = tcg_temp_new_i64();
+    TCGv_i64 wide_count = tcg_temp_new_i64();
+    TCGv_i64 shift = tcg_temp_new_i64();
+    TCGv_i64 carry_index = tcg_temp_new_i64();
+    TCGv_i64 carry_word = tcg_temp_new_i64();
+    TCGv_i32 carry = tcg_temp_new_i32();
+    TCGv_i32 old_carry = tcg_temp_new_i32();
+    PI32V2PairShift kind = insn.rs;
+    bool left = kind == PI32V2_PAIR_LSL || kind == PI32V2_PAIR_SAT_LSL;
+
+    tcg_gen_concat_i32_i64(pair, regs[insn.rd], regs[insn.rd + 1]);
+    tcg_gen_extu_i32_i64(wide_count, count);
+    tcg_gen_umin_i64(shift, wide_count, tcg_constant_i64(63));
+    if (kind == PI32V2_PAIR_ASR) {
+        tcg_gen_sar_i64(result, pair, shift);
+    } else {
+        if (left) {
+            tcg_gen_shl_i64(result, pair, shift);
+        } else {
+            tcg_gen_shr_i64(result, pair, shift);
+        }
+        tcg_gen_movcond_i64(TCG_COND_EQ, result, wide_count,
+                            tcg_constant_i64(64), tcg_constant_i64(0), result);
+    }
+    if (kind == PI32V2_PAIR_SAT_LSL) {
+        TCGv_i64 restored = tcg_temp_new_i64();
+        TCGv_i64 limit = tcg_temp_new_i64();
+
+        /* A signed right shift recovers the source iff it fit. */
+        tcg_gen_sar_i64(restored, result, shift);
+        tcg_gen_sari_i64(limit, pair, 63);
+        tcg_gen_xori_i64(limit, limit, INT64_MAX);
+        tcg_gen_movcond_i64(TCG_COND_NE, result, restored, pair, limit, result);
+    }
+    /* For count zero, the carry index is immaterial. Keep the old carry. */
+    if (left) {
+        tcg_gen_neg_i64(carry_index, wide_count);
+    } else {
+        tcg_gen_subi_i64(carry_index, wide_count, 1);
+    }
+    tcg_gen_andi_i64(carry_index, carry_index, 63);
+    tcg_gen_shr_i64(carry_word, pair, carry_index);
+    tcg_gen_extrl_i64_i32(carry, carry_word);
+    tcg_gen_andi_i32(carry, carry, 1);
+    tcg_gen_shli_i32(carry, carry, 1);
+    tcg_gen_andi_i32(old_carry, flags, PI32V2_FLAG_C);
+    tcg_gen_movcond_i32(TCG_COND_EQ, carry, count, tcg_constant_i32(0),
+                        old_carry, carry);
+    tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], result);
+    tcg_gen_andi_i32(flags, flags, ~PI32V2_FLAG_C);
+    tcg_gen_or_i32(flags, flags, carry);
+}
+
 static void gen_shift_rrr(PI32V2Insn insn)
 {
     TCGv_i32 count = tcg_temp_new_i32();
@@ -189,18 +308,35 @@ static void gen_shift_rrr(PI32V2Insn insn)
     TCGv_i32 dst = regs[insn.rd];
     TCGv_i64 wide = tcg_temp_new_i64();
     TCGv_i64 shift = tcg_temp_new_i64();
+    bool saturate = insn.op == PI32V2_SAT_LSL_RRR;
+    bool arithmetic = insn.op == PI32V2_ASR_RRR;
 
     tcg_gen_andi_i32(count, regs[insn.extra], 0xff);
     tcg_gen_umin_i32(count, count, tcg_constant_i32(32));
     tcg_gen_extu_i32_i64(shift, count);
-    tcg_gen_extu_i32_i64(wide, regs[insn.rs]);
-    if (insn.op == PI32V2_LSL_RRR || insn.op == PI32V2_LSL_LD_W_PAR) {
+    if (saturate || arithmetic) {
+        tcg_gen_ext_i32_i64(wide, regs[insn.rs]);
+    } else {
+        tcg_gen_extu_i32_i64(wide, regs[insn.rs]);
+    }
+    if (insn.op == PI32V2_LSL_RRR || saturate) {
         tcg_gen_shl_i64(wide, wide, shift);
-        tcg_gen_extr_i64_i32(dst, carry, wide);
+        if (saturate) {
+            tcg_gen_extrh_i64_i32(carry, wide);
+            tcg_gen_smin_i64(wide, wide, tcg_constant_i64(INT32_MAX));
+            tcg_gen_smax_i64(wide, wide, tcg_constant_i64(INT32_MIN));
+            tcg_gen_extrl_i64_i32(dst, wide);
+        } else {
+            tcg_gen_extr_i64_i32(dst, carry, wide);
+        }
     } else {
         /* Keep the shifted-out bit below the 32-bit result. */
         tcg_gen_shli_i64(wide, wide, 1);
-        tcg_gen_shr_i64(wide, wide, shift);
+        if (arithmetic) {
+            tcg_gen_sar_i64(wide, wide, shift);
+        } else {
+            tcg_gen_shr_i64(wide, wide, shift);
+        }
         tcg_gen_extrl_i64_i32(carry, wide);
         tcg_gen_shri_i64(wide, wide, 1);
         tcg_gen_extrl_i64_i32(dst, wide);
@@ -272,12 +408,15 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IF_GE_U12:
     case PI32V2_IF_GE_MODIMM:
     case PI32V2_IFS_LE_S12:
+    case PI32V2_IFS_LT_S12:
+    case PI32V2_IFS_LT_MODIMM:
     case PI32V2_IF_GE_RR:
     case PI32V2_IFS_GE_RR:
     case PI32V2_IF_LT_RR:
     case PI32V2_IF_GT_RR:
     case PI32V2_IF_LE_RR:
     case PI32V2_IF_GT_MODIMM:
+    case PI32V2_IF_GT_U12:
     case PI32V2_IF_EQ_AND_RR:
     case PI32V2_IF_NE_AND_RR:
     case PI32V2_IF_NE_AND_IMM:
@@ -292,6 +431,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         TCGCond cond = (insn.op == PI32V2_IFS_GE_S12 ||
                         insn.op == PI32V2_IFS_GE_RR) ? TCG_COND_GE :
                        insn.op == PI32V2_IFS_LE_S12 ? TCG_COND_LE :
+                       (insn.op == PI32V2_IFS_LT_S12 ||
+                        insn.op == PI32V2_IFS_LT_MODIMM) ? TCG_COND_LT :
                        (insn.op == PI32V2_IF_LE_U12 ||
                         insn.op == PI32V2_IF_LE_MODIMM ||
                         insn.op == PI32V2_IF_LE_RR) ? TCG_COND_LEU :
@@ -301,6 +442,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                        (insn.op == PI32V2_IF_LT_RR ||
                         insn.op == PI32V2_IF_LT_U12) ? TCG_COND_LTU :
                        (insn.op == PI32V2_IF_GT_RR ||
+                        insn.op == PI32V2_IF_GT_U12 ||
                         insn.op == PI32V2_IF_GT_MODIMM) ? TCG_COND_GTU :
                        (insn.op == PI32V2_IF_NE_IMM ||
                         insn.op == PI32V2_IF_NE_S12 ||
@@ -440,15 +582,40 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_movi_i32(regs[insn.rd], insn.imm);
         break;
     }
-    case PI32V2_MOV_PAIR:
+    case PI32V2_MOV_PAIR: {
+        TCGv_i32 loaded = NULL;
+        unsigned load_reg = insn.rd;
+
+        if (length == 4) {
+            PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
+            TCGv_i32 addr = gen_address(mem);
+
+            /* A fault must precede the pair writeback, even on a tied load. */
+            if (mem.op == PI32V2_ST_W) {
+                tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            } else {
+                MemOp width = mem.op == PI32V2_LD_BU ? MO_UB :
+                              mem.op == PI32V2_LD_HU ? MO_LEUW : MO_LEUL;
+
+                loaded = tcg_temp_new_i32();
+                load_reg = mem.rd;
+                tcg_gen_qemu_ld_i32(loaded, addr, 0, width);
+            }
+        }
         tcg_gen_mov_i32(regs[insn.rd], regs[insn.rs]);
         tcg_gen_mov_i32(regs[insn.rd + 1], regs[insn.rs + 1]);
+        if (loaded && (load_reg & ~1) != insn.rd) {
+            tcg_gen_mov_i32(regs[load_reg], loaded);
+        }
         break;
-    case PI32V2_ZERO_PAIR_LD_W_SP_PAR: {
+    }
+    case PI32V2_ZERO_PAIR_LD_W_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 value = tcg_temp_new_i32();
+        TCGv_i32 addr = load.op == PI32V2_LD_W_SP ?
+                        gen_stack_address(load.imm) : gen_address(load);
 
-        tcg_gen_qemu_ld_i32(value, gen_stack_address(load.imm), 0, MO_LEUL);
+        tcg_gen_qemu_ld_i32(value, addr, 0, MO_LEUL);
         tcg_gen_movi_i32(regs[insn.rd], 0);
         tcg_gen_movi_i32(regs[insn.rd + 1], 0);
         if ((load.rd & ~1) != insn.rd) {
@@ -596,48 +763,154 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LSR:
     case PI32V2_LSL:
     case PI32V2_ASR:
+    case PI32V2_SAT_LSL:
         gen_shift(insn);
         break;
+    case PI32V2_ROR_IMM:
+        tcg_gen_rotri_i32(regs[insn.rd], regs[insn.rs], insn.imm & 31);
+        goto set_nz;
+    case PI32V2_CYCC_IMM: {
+        TCGv_i32 carry = tcg_temp_new_i32();
+        TCGv_i64 bits = tcg_temp_new_i64();
+        TCGv_i64 wrapped = tcg_temp_new_i64();
+
+        /* Rotate the 33-bit value C:rs, with C in bit 32. */
+        tcg_gen_extract_i32(carry, flags, 1, 1);
+        tcg_gen_concat_i32_i64(bits, regs[insn.rs], carry);
+        tcg_gen_shli_i64(wrapped, bits, 33 - insn.imm);
+        tcg_gen_shri_i64(bits, bits, insn.imm);
+        tcg_gen_or_i64(bits, bits, wrapped);
+        tcg_gen_extr_i64_i32(regs[insn.rd], carry, bits);
+        tcg_gen_andi_i32(carry, carry, 1);
+        tcg_gen_shli_i32(carry, carry, 1);
+        tcg_gen_andi_i32(flags, flags, ~PI32V2_FLAG_C);
+        tcg_gen_or_i32(flags, flags, carry);
+        goto set_nz;
+    }
+    case PI32V2_SHIFT_PAIR_IMM:
+        gen_pair_shift(insn, tcg_constant_i32(insn.imm));
+        break;
+    case PI32V2_SHIFT_PAIR_REG: {
+        TCGv_i32 count = tcg_temp_new_i32();
+
+        tcg_gen_andi_i32(count, regs[insn.extra], 0xff);
+        tcg_gen_umin_i32(count, count, tcg_constant_i32(64));
+        gen_pair_shift(insn, count);
+        break;
+    }
+    case PI32V2_SHIFT_PAIR_IMM_MEM_PAR: {
+        PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
+        TCGv_i32 addr = gen_address(mem);
+
+        /* Use the old address and store data before the shift writes back. */
+        if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_B) {
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
+                                mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
+        } else {
+            TCGv_i32 loaded = tcg_temp_new_i32();
+            MemOp width = mem.op == PI32V2_LD_BU ? MO_UB :
+                          mem.op == PI32V2_LD_HU ? MO_LEUW : MO_LEUL;
+
+            tcg_gen_qemu_ld_i32(loaded, addr, 0, width);
+            if (mem.rd != insn.rd) {
+                tcg_gen_mov_i32(regs[mem.rd], loaded);
+            }
+        }
+        gen_pair_shift(insn, tcg_constant_i32(insn.imm));
+        break;
+    }
+    case PI32V2_LSR_IMM_ST_B_PAR:
+    case PI32V2_SHIFT_IMM_W_PAR: {
+        PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ (uint16_t)insn.extra });
+        TCGv_i32 addr = gen_address(mem);
+        TCGv_i32 loaded = NULL;
+
+        insn.op = insn.op == PI32V2_LSR_IMM_ST_B_PAR ?
+                  PI32V2_LSR : insn.extra >> 16;
+        /* Issue the memory access using the register state before writeback. */
+        if (mem.op == PI32V2_LD_W) {
+            loaded = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+        } else {
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
+                                mem.op == PI32V2_ST_W ? MO_LEUL : MO_UB);
+        }
+        gen_shift(insn);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
+        }
+        break;
+    }
     case PI32V2_CLZ:
         tcg_gen_clzi_i32(regs[insn.rd], regs[insn.rs], 32);
         goto set_nz;
     case PI32V2_REV8:
         tcg_gen_bswap32_i32(regs[insn.rd], regs[insn.rs]);
         goto set_nz;
+    case PI32V2_SAT16_U:
+        tcg_gen_umin_i32(regs[insn.rd], regs[insn.rs],
+                        tcg_constant_i32(UINT16_MAX));
+        goto set_nz;
+    case PI32V2_SAT16_S:
+        tcg_gen_smax_i32(regs[insn.rd], regs[insn.rs],
+                        tcg_constant_i32(INT16_MIN));
+        tcg_gen_smin_i32(regs[insn.rd], regs[insn.rd],
+                        tcg_constant_i32(INT16_MAX));
+        goto set_nz;
     case PI32V2_LSR_RRR:
     case PI32V2_LSL_RRR:
+    case PI32V2_ASR_RRR:
+    case PI32V2_SAT_LSL_RRR:
         gen_shift_rrr(insn);
         break;
-    case PI32V2_LSL_LD_W_PAR: {
-        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.imm });
-        TCGv_i32 loaded = tcg_temp_new_i32();
+    case PI32V2_SHIFT_RRR_MEM_W_PAR: {
+        PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ (uint16_t)insn.extra });
+        TCGv_i32 addr = gen_address(mem);
+        TCGv_i32 loaded = NULL;
 
-        tcg_gen_qemu_ld_i32(loaded, gen_address(load), 0, MO_LEUL);
+        /* Use the original base and store value before the shift writes back. */
+        if (mem.op == PI32V2_LD_W) {
+            loaded = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+        } else {
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+        }
+        insn.op = insn.extra >> 16;
+        insn.extra = insn.imm;
         gen_shift_rrr(insn);
-        if (load.rd != insn.rd) {
-            tcg_gen_mov_i32(regs[load.rd], loaded);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         break;
     }
     case PI32V2_INSERT:
     case PI32V2_INSERT_LD_W_PAR:
+    case PI32V2_INSERT_ST_W_PAR:
     case PI32V2_INSERT_LD_BU_PAR: {
         TCGv_i32 dst = regs[insn.rd];
         unsigned width = MIN(insn.extra & 31, 32 - insn.imm);
         TCGv_i32 loaded = NULL;
-        PI32V2Insn load;
+        PI32V2Insn mem;
 
         if (insn.op != PI32V2_INSERT) {
-            load = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
-            loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, gen_address(load), 0,
-                                load.op == PI32V2_LD_W ? MO_LEUL : MO_UB);
+            TCGv_i32 addr;
+
+            mem = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
+            addr = gen_address(mem);
+            if (mem.op == PI32V2_ST_W) {
+                /* Store with the original base and data before INSERT. */
+                tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            } else {
+                loaded = tcg_temp_new_i32();
+                tcg_gen_qemu_ld_i32(loaded, addr, 0,
+                                    mem.op == PI32V2_LD_W ? MO_LEUL : MO_UB);
+            }
         }
         if (width) {
             tcg_gen_deposit_i32(dst, dst, regs[insn.rs], insn.imm, width);
         }
-        if (loaded && load.rd != insn.rd) {
-            tcg_gen_mov_i32(regs[load.rd], loaded);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         tcg_gen_andi_i32(flags, flags, PI32V2_FLAG_C | PI32V2_FLAG_V);
         tcg_gen_or_i32(flags, flags, gen_nz(dst));
@@ -677,6 +950,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_OR_W_IMM:
+    case PI32V2_XOR_W_IMM:
     case PI32V2_AND_W_IMM:
     case PI32V2_ADD_W_R:
     case PI32V2_SUB_W_R:
@@ -687,6 +961,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_qemu_ld_i32(value, addr, 0, MO_LEUL);
         if (insn.op == PI32V2_OR_W_IMM) {
             tcg_gen_ori_i32(value, value, insn.extra);
+        } else if (insn.op == PI32V2_XOR_W_IMM) {
+            tcg_gen_xori_i32(value, value, insn.extra);
         } else if (insn.op == PI32V2_ADD_W_IMM) {
             tcg_gen_addi_i32(value, value, insn.extra);
         } else if (insn.op == PI32V2_ADD_W_R) {
@@ -711,8 +987,31 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_BS_POST:
         gen_load_post(insn, MO_SB);
         break;
+    case PI32V2_LD_BU_PRE:
+    case PI32V2_LD_BS_PRE:
+        gen_load_pre(insn, gen_address(insn),
+                     insn.op == PI32V2_LD_BS_PRE ? MO_SB : MO_UB);
+        break;
+    case PI32V2_LD_BU_PRE_REG:
+    case PI32V2_LD_BS_PRE_REG:
+    case PI32V2_ST_B_PRE_REG: {
+        TCGv_i32 addr = tcg_temp_new_i32();
+
+        tcg_gen_add_i32(addr, regs[insn.rs], regs[insn.extra]);
+        if (insn.op == PI32V2_ST_B_PRE_REG) {
+            tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, MO_UB);
+            tcg_gen_mov_i32(regs[insn.rs], addr);
+        } else {
+            gen_load_pre(insn, addr,
+                         insn.op == PI32V2_LD_BS_PRE_REG ? MO_SB : MO_UB);
+        }
+        break;
+    }
     case PI32V2_LD_HU_POST:
         gen_load_post(insn, MO_LEUW);
+        break;
+    case PI32V2_LD_HS_POST:
+        gen_load_post(insn, MO_LESW);
         break;
     case PI32V2_LD_W_POST:
         gen_load_post(insn, MO_LEUL);
@@ -759,9 +1058,25 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_HU:
         tcg_gen_qemu_ld_i32(regs[insn.rd], gen_address(insn), 0, MO_LEUW);
         break;
+    case PI32V2_LD_HS:
+        tcg_gen_qemu_ld_i32(regs[insn.rd], gen_address(insn), 0, MO_LESW);
+        break;
     case PI32V2_ST_H:
         tcg_gen_qemu_st_i32(regs[insn.rd], gen_address(insn), 0, MO_LEUW);
         break;
+    case PI32V2_ST_H_HI:
+    case PI32V2_ST_H_HI_POST: {
+        bool post = insn.op == PI32V2_ST_H_HI_POST;
+        TCGv_i32 base = regs[insn.rs];
+        TCGv_i32 value = tcg_temp_new_i32();
+
+        tcg_gen_shri_i32(value, regs[insn.rd], 16);
+        tcg_gen_qemu_st_i32(value, post ? base : gen_address(insn), 0, MO_LEUW);
+        if (post) {
+            tcg_gen_addi_i32(base, base, insn.imm);
+        }
+        break;
+    }
     case PI32V2_LD_W:
         tcg_gen_qemu_ld_i32(regs[insn.rd], gen_address(insn), 0, MO_LEUL);
         break;
@@ -783,12 +1098,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         if (insn.op == PI32V2_LD_W_PRE_REG || insn.op == PI32V2_LD_W_PRE ||
             insn.op == PI32V2_LD_HU_PRE) {
-            TCGv_i32 loaded = tcg_temp_new_i32();
             MemOp op = insn.op == PI32V2_LD_HU_PRE ? MO_LEUW : MO_LEUL;
 
-            tcg_gen_qemu_ld_i32(loaded, addr, 0, op);
-            tcg_gen_mov_i32(regs[insn.rs], addr);
-            tcg_gen_mov_i32(regs[insn.rd], loaded);
+            gen_load_pre(insn, addr, op);
             break;
         }
         tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0,
@@ -796,14 +1108,20 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_mov_i32(regs[insn.rs], addr);
         break;
     }
+    case PI32V2_LOAD_MULTIPLE:
     case PI32V2_STORE_MULTIPLE: {
         TCGv_i32 addr = tcg_temp_new_i32();
+        bool load = insn.op == PI32V2_LOAD_MULTIPLE;
         unsigned offset = 0;
 
         for (unsigned reg = 0; reg < PI32V2_NUM_REGS; reg++) {
             if (insn.extra & BIT(reg)) {
                 tcg_gen_addi_i32(addr, regs[insn.rs], offset);
-                tcg_gen_qemu_st_i32(regs[reg], addr, 0, MO_LEUL);
+                if (load) {
+                    tcg_gen_qemu_ld_i32(regs[reg], addr, 0, MO_LEUL);
+                } else {
+                    tcg_gen_qemu_st_i32(regs[reg], addr, 0, MO_LEUL);
+                }
                 offset += 4;
             }
         }
@@ -813,20 +1131,29 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_BU_INDEX:
     case PI32V2_LD_BS_INDEX:
     case PI32V2_LD_HU_INDEX:
+    case PI32V2_LD_HS_INDEX:
     case PI32V2_ST_B_INDEX:
     case PI32V2_ST_H_INDEX:
+    case PI32V2_ST_H_HI_INDEX:
     case PI32V2_ST_W_INDEX: {
         TCGv_i32 addr = tcg_temp_new_i32();
 
         tcg_gen_shli_i32(addr, regs[insn.extra], insn.imm);
         tcg_gen_add_i32(addr, regs[insn.rs], addr);
         if (insn.op == PI32V2_LD_W_INDEX || insn.op == PI32V2_LD_BU_INDEX ||
-            insn.op == PI32V2_LD_BS_INDEX || insn.op == PI32V2_LD_HU_INDEX) {
+            insn.op == PI32V2_LD_BS_INDEX || insn.op == PI32V2_LD_HU_INDEX ||
+            insn.op == PI32V2_LD_HS_INDEX) {
             MemOp op = insn.op == PI32V2_LD_BU_INDEX ? MO_UB :
                        insn.op == PI32V2_LD_BS_INDEX ? MO_SB :
-                       insn.op == PI32V2_LD_HU_INDEX ? MO_LEUW : MO_LEUL;
+                       insn.op == PI32V2_LD_HU_INDEX ? MO_LEUW :
+                       insn.op == PI32V2_LD_HS_INDEX ? MO_LESW : MO_LEUL;
 
             tcg_gen_qemu_ld_i32(regs[insn.rd], addr, 0, op);
+        } else if (insn.op == PI32V2_ST_H_HI_INDEX) {
+            TCGv_i32 high = tcg_temp_new_i32();
+
+            tcg_gen_shri_i32(high, regs[insn.rd], 16);
+            tcg_gen_qemu_st_i32(high, addr, 0, MO_LEUW);
         } else {
             MemOp op = insn.op == PI32V2_ST_B_INDEX ? MO_UB :
                        insn.op == PI32V2_ST_H_INDEX ? MO_LEUW : MO_LEUL;
@@ -854,6 +1181,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         break;
     }
+    case PI32V2_ST_H_POST_REG:
+        tcg_gen_qemu_st_i32(regs[insn.rd], regs[insn.rs], 0, MO_LEUW);
+        tcg_gen_add_i32(regs[insn.rs], regs[insn.rs], regs[insn.extra]);
+        break;
     case PI32V2_ST_W_SP:
     case PI32V2_ST_B_SP:
     case PI32V2_ST_H_SP:
@@ -899,6 +1230,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_ADD_S14_LD_SP_PAR:
     case PI32V2_ADD_S14_LD_PAR:
+    case PI32V2_ADD_MODIMM_LD_W_PAR:
     case PI32V2_ADD_S14_LD_W_POST_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 value = tcg_temp_new_i32();
@@ -908,7 +1240,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         if (load.op == PI32V2_LD_W_POST) {
             tcg_gen_qemu_ld_i32(value, regs[load.rs], 0, MO_LEUL);
             tcg_gen_addi_i32(regs[load.rs], regs[load.rs], load.imm);
-        } else if (insn.op == PI32V2_ADD_S14_LD_PAR) {
+        } else if (load.op != PI32V2_LD_W_SP) {
             MemOp op = load.op == PI32V2_LD_BU ? MO_UB :
                        load.op == PI32V2_LD_HU ? MO_LEUW : MO_LEUL;
 
@@ -944,28 +1276,55 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                     insn.op == PI32V2_SUB_RRR);
         break;
     case PI32V2_ADD_RRR_LD_W_PAR:
+    case PI32V2_SUB_RRR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_W_PAR:
+    case PI32V2_ADD_RR_LD_BU_PAR:
     case PI32V2_ADD_RR_LD_HU_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 value = tcg_temp_new_i32();
+        TCGv_i32 addr = load.op == PI32V2_LD_W_SP ?
+                        gen_stack_address(load.imm) : gen_address(load);
+        MemOp op = MO_LEUL;
 
-        tcg_gen_qemu_ld_i32(value, gen_address(load), 0,
-                           insn.op == PI32V2_ADD_RR_LD_HU_PAR ? MO_LEUW : MO_LEUL);
-        gen_add(regs[insn.rd], regs[insn.rs], regs[insn.imm]);
+        if (load.op == PI32V2_LD_BU) {
+            op = MO_UB;
+        } else if (load.op == PI32V2_LD_HU) {
+            op = MO_LEUW;
+        }
+        tcg_gen_qemu_ld_i32(value, addr, 0, op);
+        gen_add_sub(regs[insn.rd], regs[insn.rs], regs[insn.imm],
+                    insn.op == PI32V2_SUB_RRR_LD_W_PAR);
         if (load.rd != insn.rd) {
             tcg_gen_mov_i32(regs[load.rd], value);
         }
         break;
     }
-    case PI32V2_ADD_RR_ST_W_PAR:
-    case PI32V2_ADD_MODIMM_ST_W_PAR:
-    case PI32V2_MUL_IMM_ST_W_PAR:
-    case PI32V2_OR_IMM_ST_W_PAR: {
+    case PI32V2_ADD_RRR_ST_W_PAR:
+    case PI32V2_ADD_RRR_ST_B_PAR:
+    case PI32V2_SUB_RRR_ST_W_PAR:
+    case PI32V2_SUB_RRR_ST_B_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
                         gen_stack_address(store.imm) : gen_address(store);
 
-        tcg_gen_qemu_st_i32(regs[store.rd], addr, 0, MO_LEUL);
+        /* The store uses the base and data from before arithmetic writeback. */
+        tcg_gen_qemu_st_i32(regs[store.rd], addr, 0,
+                            store.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
+        gen_add_sub(regs[insn.rd], regs[insn.rs], regs[insn.imm],
+                    insn.op == PI32V2_SUB_RRR_ST_W_PAR ||
+                    insn.op == PI32V2_SUB_RRR_ST_B_PAR);
+        break;
+    }
+    case PI32V2_ADD_RR_ST_W_PAR:
+    case PI32V2_ADD_MODIMM_ST_W_PAR:
+    case PI32V2_MUL_IMM_ST_W_PAR:
+    case PI32V2_OR_IMM_ST_PAR: {
+        PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
+        TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
+                        gen_stack_address(store.imm) : gen_address(store);
+
+        tcg_gen_qemu_st_i32(regs[store.rd], addr, 0,
+                            store.op == PI32V2_ST_H ? MO_LEUW : MO_LEUL);
         if (insn.op == PI32V2_ADD_RR_ST_W_PAR) {
             gen_add(regs[insn.rd], regs[insn.rd], regs[insn.rs]);
             break;
@@ -984,26 +1343,34 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_DIV_S_RRR:
     case PI32V2_DIV_U_RRR:
     case PI32V2_DIV_S_LD_SP_PAR:
-    case PI32V2_DIV_ST_W_PAR: {
+    case PI32V2_DIV_U_LD_W_PAR:
+    case PI32V2_DIV_U_LD_BU_PAR:
+    case PI32V2_DIV_U_ST_W_PAR:
+    case PI32V2_DIV_S_MEM_W_PAR: {
         TCGv_i32 loaded = NULL;
-        PI32V2Insn load;
+        PI32V2Insn mem;
         TCGv_i32 divisor = regs[insn.extra];
         TCGv_i32 safe_divisor = tcg_temp_new_i32();
         TCGv_i32 quotient = tcg_temp_new_i32();
         TCGv_i32 zero = tcg_constant_i32(0);
 
-        if (insn.op == PI32V2_DIV_ST_W_PAR) {
-            PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
+        if (insn.op != PI32V2_DIV_S_RRR && insn.op != PI32V2_DIV_U_RRR) {
+            mem = pi32v2_decode((uint16_t[3]){ insn.imm });
+            if (mem.op == PI32V2_ST_W) {
+                tcg_gen_qemu_st_i32(regs[mem.rd], gen_address(mem), 0, MO_LEUL);
+            } else {
+                TCGv_i32 addr = mem.op == PI32V2_LD_W_SP ?
+                                gen_stack_address(mem.imm) : gen_address(mem);
 
-            tcg_gen_qemu_st_i32(regs[store.rd], gen_address(store), 0, MO_LEUL);
-        } else if (insn.op == PI32V2_DIV_S_LD_SP_PAR) {
-            load = pi32v2_decode((uint16_t[3]){ insn.imm });
-            loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, gen_stack_address(load.imm), 0, MO_LEUL);
+                loaded = tcg_temp_new_i32();
+                tcg_gen_qemu_ld_i32(loaded, addr, 0,
+                                    mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
+            }
         }
         tcg_gen_movcond_i32(TCG_COND_EQ, safe_divisor, divisor, zero,
                             tcg_constant_i32(1), divisor);
-        if (insn.op == PI32V2_DIV_S_RRR || insn.op == PI32V2_DIV_S_LD_SP_PAR) {
+        if (insn.op == PI32V2_DIV_S_RRR || insn.op == PI32V2_DIV_S_LD_SP_PAR ||
+            insn.op == PI32V2_DIV_S_MEM_W_PAR) {
             TCGv_i64 dividend = tcg_temp_new_i64();
             TCGv_i64 divisor64 = tcg_temp_new_i64();
 
@@ -1017,8 +1384,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         tcg_gen_movcond_i32(TCG_COND_EQ, regs[insn.rd], divisor, zero,
                             zero, quotient);
-        if (loaded && load.rd != insn.rd) {
-            tcg_gen_mov_i32(regs[load.rd], loaded);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         goto set_nz;
     }
@@ -1051,9 +1418,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_XOR_RR_LD_W_PAR:
     case PI32V2_EXT_L_U_LD_PAR:
     case PI32V2_EXT_B_U_LD_HU_PAR:
-    case PI32V2_EXT_B_U_LD_BU_PAR: {
+    case PI32V2_EXT_B_U_LD_BU_PAR:
+    case PI32V2_EXT_B_U_LD_W_PAR:
+    case PI32V2_EXT_B_U_LD_W_SP_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 extended = tcg_temp_new_i32();
+        bool stack_load = load.op == PI32V2_LD_W_SP;
 
         if (insn.op == PI32V2_AND_IMM_LD_BU_PAR ||
             insn.op == PI32V2_AND_IMM_LD_W_PAR) {
@@ -1069,8 +1439,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         } else {
             tcg_gen_ext8u_i32(extended, regs[insn.rs]);
         }
-        tcg_gen_qemu_ld_i32(regs[load.rd], gen_address(load), 0,
-                            load.op == PI32V2_LD_W ? MO_LEUL :
+        tcg_gen_qemu_ld_i32(regs[load.rd], stack_load ?
+                            gen_stack_address(load.imm) : gen_address(load), 0,
+                            stack_load || load.op == PI32V2_LD_W ? MO_LEUL :
                             load.op == PI32V2_LD_HU ? MO_LEUW : MO_UB);
         tcg_gen_mov_i32(regs[insn.rd], extended);
         goto set_nz;
@@ -1084,13 +1455,25 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_MUL_RRR:
         tcg_gen_mul_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         goto set_nz;
-    case PI32V2_MUL_U_PAIR_ST_W_PAR: {
-        PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
+    case PI32V2_MUL_RRR_MEM_W_PAR:
+    case PI32V2_MUL_RRR_ST_W_SP_PAR: {
+        PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.imm });
+        TCGv_i32 loaded = NULL;
 
-        tcg_gen_qemu_st_i32(regs[store.rd], gen_address(store), 0, MO_LEUL);
-        tcg_gen_mulu2_i32(regs[insn.rd], regs[insn.rd + 1],
-                          regs[insn.rs], regs[insn.extra]);
-        break;
+        if (mem.op == PI32V2_LD_W) {
+            loaded = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(loaded, gen_address(mem), 0, MO_LEUL);
+        } else {
+            TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                            gen_stack_address(mem.imm) : gen_address(mem);
+
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+        }
+        tcg_gen_mul_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
+        }
+        goto set_nz;
     }
     case PI32V2_DIV_U_PAIR: {
         TCGv_i64 dividend = tcg_temp_new_i64();
@@ -1108,45 +1491,102 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], quotient);
         break;
     }
+    case PI32V2_MUL_U_PAIR_MEM_W_PAR:
+    case PI32V2_MUL_S_PAIR_MEM_W_PAR:
+    case PI32V2_MADD_U_PAIR_MEM_W_PAR:
+    case PI32V2_MADD_S_PAIR_MEM_W_PAR:
     case PI32V2_MUL_PAIR:
-        if (insn.imm) {
+    case PI32V2_MADD_PAIR: {
+        bool paired = length == 6;
+        bool signed_product = paired ? insn.op == PI32V2_MUL_S_PAIR_MEM_W_PAR ||
+                                       insn.op == PI32V2_MADD_S_PAIR_MEM_W_PAR :
+                                       insn.imm;
+        bool accumulate = insn.op == PI32V2_MADD_PAIR ||
+                          insn.op == PI32V2_MADD_U_PAIR_MEM_W_PAR ||
+                          insn.op == PI32V2_MADD_S_PAIR_MEM_W_PAR;
+        TCGv_i32 loaded = NULL;
+        unsigned load_reg = 0;
+
+        if (paired) {
+            PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.imm });
+            TCGv_i32 addr = gen_address(mem);
+
+            /* Use the old registers and finish the access before writeback. */
+            if (mem.op == PI32V2_LD_W) {
+                loaded = tcg_temp_new_i32();
+                load_reg = mem.rd;
+                tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            } else {
+                tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            }
+        }
+        if (accumulate) {
+            gen_madd_pair(insn, signed_product);
+        } else if (signed_product) {
             tcg_gen_muls2_i32(regs[insn.rd], regs[insn.rd + 1],
                               regs[insn.rs], regs[insn.extra]);
         } else {
             tcg_gen_mulu2_i32(regs[insn.rd], regs[insn.rd + 1],
                               regs[insn.rs], regs[insn.extra]);
         }
+        if (loaded && load_reg != insn.rd) {
+            tcg_gen_mov_i32(regs[load_reg], loaded);
+        }
         break;
+    }
     case PI32V2_ADDC_RRR:
     case PI32V2_SUBC_RRR:
         gen_add_sub_carry(regs[insn.rd], regs[insn.rs], regs[insn.extra],
                           insn.op == PI32V2_SUBC_RRR, true);
         break;
-    case PI32V2_MADD_U: {
-        TCGv_i64 accumulator = tcg_temp_new_i64();
-        TCGv_i64 lhs = tcg_temp_new_i64();
-        TCGv_i64 rhs = tcg_temp_new_i64();
-        TCGv_i64 product = tcg_temp_new_i64();
-        TCGv_i64 result = tcg_temp_new_i64();
-        TCGv_i64 carry = tcg_temp_new_i64();
-        TCGv_i32 carry32 = tcg_temp_new_i32();
+    case PI32V2_SMAX_RRR:
+    case PI32V2_UMAX_RRR:
+    case PI32V2_UMIN_RRR:
+    case PI32V2_SMIN_RRR: {
+        TCGv_i32 result = regs[insn.rd];
+        TCGv_i32 lhs = regs[insn.rs];
+        TCGv_i32 rhs = regs[insn.extra];
+        TCGv_i32 loaded = NULL;
+        unsigned load_reg = insn.rd;
 
-        tcg_gen_concat_i32_i64(accumulator, regs[insn.rd], regs[insn.rd + 1]);
-        tcg_gen_extu_i32_i64(lhs, regs[insn.rs]);
-        tcg_gen_extu_i32_i64(rhs, regs[insn.extra]);
-        tcg_gen_mul_i64(product, lhs, rhs);
-        tcg_gen_add_i64(result, accumulator, product);
-        tcg_gen_setcond_i64(TCG_COND_LTU, carry, result, accumulator);
-        tcg_gen_extrl_i64_i32(carry32, carry);
-        tcg_gen_deposit_i32(flags, flags, carry32, 1, 1);
-        tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], result);
+        if (length == 6) {
+            PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.imm });
+            TCGv_i32 addr = gen_address(mem);
+
+            /* Access memory using the old registers, before either writeback. */
+            if (mem.op == PI32V2_ST_W) {
+                tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            } else {
+                loaded = tcg_temp_new_i32();
+                load_reg = mem.rd;
+                tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            }
+        }
+        switch (insn.op) {
+        case PI32V2_SMAX_RRR:
+            tcg_gen_smax_i32(result, lhs, rhs);
+            break;
+        case PI32V2_UMAX_RRR:
+            tcg_gen_umax_i32(result, lhs, rhs);
+            break;
+        case PI32V2_UMIN_RRR:
+            tcg_gen_umin_i32(result, lhs, rhs);
+            break;
+        case PI32V2_SMIN_RRR:
+            tcg_gen_smin_i32(result, lhs, rhs);
+            break;
+        default:
+            g_assert_not_reached();
+        }
+        if (loaded && load_reg != insn.rd) {
+            tcg_gen_mov_i32(regs[load_reg], loaded);
+        }
         break;
     }
-    case PI32V2_SMAX_RRR:
-        tcg_gen_smax_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
-        break;
-    case PI32V2_UMIN_RRR:
-        tcg_gen_umin_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
+    case PI32V2_ABS_RR:
+        tcg_gen_abs_i32(regs[insn.rd], regs[insn.rs]);
+        /* Clamp the magnitude of INT32_MIN to the signed positive range. */
+        tcg_gen_umin_i32(regs[insn.rd], regs[insn.rd], tcg_constant_i32(INT32_MAX));
         break;
     case PI32V2_AND_RR_ST_W_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
@@ -1156,24 +1596,28 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         goto set_nz;
     }
     case PI32V2_AND_RR_LD_SP_PAR:
-    case PI32V2_BIC_RRR_LD_W_PAR:
-    case PI32V2_AND_RRR_LD_SP_PAR: {
-        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.imm });
-        TCGv_i32 loaded = tcg_temp_new_i32();
+    case PI32V2_AND_RRR_LD_SP_PAR:
+    case PI32V2_LOGIC_RRR_W_PAR: {
+        uint16_t suffix = insn.imm;
+        PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ suffix });
+        TCGv_i32 loaded = NULL;
+        unsigned selector = insn.op == PI32V2_AND_RR_LD_SP_PAR ?
+                            2 : insn.imm >> 16;
 
-        if (load.op == PI32V2_LD_W_SP) {
-            tcg_gen_qemu_ld_i32(loaded, gen_stack_address(load.imm), 0, MO_LEUL);
+        /* Both operations read the original registers. Commit after access. */
+        if (mem.op == PI32V2_ST_W) {
+            tcg_gen_qemu_st_i32(regs[mem.rd], gen_address(mem), 0, MO_LEUL);
         } else {
-            tcg_gen_qemu_ld_i32(loaded, gen_address(load), 0,
-                                load.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
+            TCGv_i32 addr = mem.op == PI32V2_LD_W_SP ?
+                            gen_stack_address(mem.imm) : gen_address(mem);
+
+            loaded = tcg_temp_new_i32();
+            tcg_gen_qemu_ld_i32(loaded, addr, 0,
+                               mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
         }
-        if (insn.op == PI32V2_BIC_RRR_LD_W_PAR) {
-            tcg_gen_andc_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
-        } else {
-            tcg_gen_and_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
-        }
-        if (insn.rd != load.rd) {
-            tcg_gen_mov_i32(regs[load.rd], loaded);
+        gen_logic(regs[insn.rd], regs[insn.rs], regs[insn.extra], selector);
+        if (loaded && insn.rd != mem.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         goto set_nz;
     }
@@ -1194,7 +1638,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_MUL_IMM_LD_W_PAR:
     case PI32V2_MUL_LD_W_PAR: {
-        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
+        PI32V2Insn load = pi32v2_decode((uint16_t[3]) { insn.extra });
         TCGv_i32 product = tcg_temp_new_i32();
 
         if (insn.op == PI32V2_MUL_IMM_LD_W_PAR) {
@@ -1244,6 +1688,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_ori_i32(regs[insn.rd], regs[insn.rs], insn.imm);
         goto set_nz;
     case PI32V2_XOR_BIT:
+    case PI32V2_XOR_IMM:
         tcg_gen_xori_i32(regs[insn.rd], regs[insn.rs], insn.imm);
         goto set_nz;
     case PI32V2_EXT_L_U:
@@ -1278,20 +1723,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_andi_i32(rhs, regs[insn.extra], 31);
             tcg_gen_shl_i32(rhs, tcg_constant_i32(1), rhs);
         }
-        switch (insn.imm) {
-        case 0:
-            tcg_gen_or_i32(regs[insn.rd], regs[insn.rs], rhs);
-            break;
-        case 1:
-            tcg_gen_xor_i32(regs[insn.rd], regs[insn.rs], rhs);
-            break;
-        case 2:
-            tcg_gen_and_i32(regs[insn.rd], regs[insn.rs], rhs);
-            break;
-        case 3:
-            tcg_gen_andc_i32(regs[insn.rd], regs[insn.rs], rhs);
-            break;
-        }
+        gen_logic(regs[insn.rd], regs[insn.rs], rhs, insn.imm);
         goto set_nz;
     }
     set_nz:
@@ -1300,21 +1732,35 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_or_i32(flags, flags, nz);
         break;
     case PI32V2_FADD:
+    case PI32V2_FSUB:
+    case PI32V2_FMUL:
     case PI32V2_FDIV:
     case PI32V2_UTOF:
+    case PI32V2_ITOF:
+    case PI32V2_FTOI_EVEN:
+    case PI32V2_FTOI_TRUNC:
+    case PI32V2_FTOI_CEIL:
+    case PI32V2_FTOI_FLOOR:
     case PI32V2_FTOU_TRUNC: {
         TCGv_i32 loaded = NULL;
-        PI32V2Insn load;
+        PI32V2Insn mem;
 
         if (insn.imm) {
-            load = pi32v2_decode((uint16_t[3]){ insn.imm });
-            loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, gen_stack_address(load.imm), 0, MO_LEUL);
+            mem = pi32v2_decode((uint16_t[3]){ insn.imm });
+            if (mem.op == PI32V2_ST_W) {
+                tcg_gen_qemu_st_i32(regs[mem.rd], gen_address(mem), 0, MO_LEUL);
+            } else {
+                TCGv_i32 addr = mem.op == PI32V2_LD_W_SP ?
+                                gen_stack_address(mem.imm) : gen_address(mem);
+
+                loaded = tcg_temp_new_i32();
+                tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            }
         }
         gen_helper_pi32v2_fp32(regs[insn.rd], tcg_constant_i32(insn.op),
                               regs[insn.rs], regs[insn.extra]);
-        if (loaded && load.rd != insn.rd) {
-            tcg_gen_mov_i32(regs[load.rd], loaded);
+        if (loaded && mem.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         break;
     }
@@ -1338,10 +1784,16 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BNE_RR:
     case PI32V2_BGE_RR:
     case PI32V2_BLT_RR:
+    case PI32V2_BFLT_RR:
+    case PI32V2_BFGE_RR:
+    case PI32V2_BFULT_RR:
+    case PI32V2_BFGT_RR:
+    case PI32V2_BFULE_RR:
     case PI32V2_BLE_RR:
     case PI32V2_BLES_RR:
     case PI32V2_BLTS_RR:
     case PI32V2_BGES_RR:
+    case PI32V2_BGTS_RR:
     case PI32V2_BGT_RR:
     case PI32V2_BEQZ:
     case PI32V2_BNEZ:
@@ -1351,13 +1803,17 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BGT_U12:
     case PI32V2_BLE_U10:
     case PI32V2_BLT_U10:
+    case PI32V2_BLT_U12:
     case PI32V2_BGE_U10:
     case PI32V2_BGT_S10:
     case PI32V2_BLE_S10:
     case PI32V2_BGE_S10:
     case PI32V2_BLT_S10:
     case PI32V2_BLE_MODIMM:
+    case PI32V2_BEQ_MODIMM:
     case PI32V2_BNE_MODIMM:
+    case PI32V2_BLT_MODIMM:
+    case PI32V2_BGE_MODIMM:
     case PI32V2_BEQ_BIT:
     case PI32V2_BNE_BIT:
     case PI32V2_BNE_AND_RR:
@@ -1367,6 +1823,16 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         TCGCond cond = TCG_COND_EQ;
 
         switch (insn.op) {
+        case PI32V2_BFLT_RR:
+        case PI32V2_BFGE_RR:
+        case PI32V2_BFULT_RR:
+        case PI32V2_BFGT_RR:
+        case PI32V2_BFULE_RR:
+            value = tcg_temp_new_i32();
+            gen_helper_pi32v2_fp32_branch(value, tcg_constant_i32(insn.op),
+                                         regs[insn.rd], regs[insn.rs]);
+            cond = TCG_COND_NE;
+            break;
         case PI32V2_BEQ_RR:
             compare = regs[insn.rd];
             break;
@@ -1375,9 +1841,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             cond = TCG_COND_GTU;
             break;
         case PI32V2_BLT_U10:
+        case PI32V2_BLT_U12:
+        case PI32V2_BLT_MODIMM:
             cond = TCG_COND_LTU;
             break;
         case PI32V2_BGE_U10:
+        case PI32V2_BGE_MODIMM:
             cond = TCG_COND_GEU;
             break;
         case PI32V2_BLE_MODIMM:
@@ -1391,6 +1860,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         case PI32V2_BLES_RR:
         case PI32V2_BLTS_RR:
         case PI32V2_BGES_RR:
+        case PI32V2_BGTS_RR:
         case PI32V2_BGT_RR:
             compare = regs[insn.rs];
             value = regs[insn.rd];
@@ -1400,7 +1870,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                    insn.op == PI32V2_BLE_RR ? TCG_COND_LEU :
                    insn.op == PI32V2_BLES_RR ? TCG_COND_LE :
                    insn.op == PI32V2_BLTS_RR ? TCG_COND_LT :
-                   insn.op == PI32V2_BGES_RR ? TCG_COND_GE : TCG_COND_GTU;
+                   insn.op == PI32V2_BGES_RR ? TCG_COND_GE :
+                   insn.op == PI32V2_BGTS_RR ? TCG_COND_GT : TCG_COND_GTU;
             break;
         case PI32V2_BGT_S10:
             cond = TCG_COND_GT;
@@ -1470,6 +1941,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         return;
     case PI32V2_GOTO_S:
+    case PI32V2_GOTO_L:
         next += insn.imm;
         break;
     case PI32V2_RTS:

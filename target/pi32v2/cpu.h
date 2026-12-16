@@ -21,6 +21,12 @@ enum {
     PI32V2_IF_ELSE_BITS = 2,
 };
 
+typedef enum PI32V2IdleHold {
+    PI32V2_IDLE_HOLD_NONE,
+    PI32V2_IDLE_HOLD_ARMED,
+    PI32V2_IDLE_HOLD_ACTIVE,
+} PI32V2IdleHold;
+
 struct CPUArchState {
     uint32_t regs[PI32V2_NUM_REGS];
     uint32_t sp;
@@ -46,6 +52,7 @@ struct ArchCPU {
     void *irq_opaque;
     uint32_t vector_base;
     int *lock_owner;
+    PI32V2IdleHold idle_hold;
 };
 
 struct PI32V2CPUClass {

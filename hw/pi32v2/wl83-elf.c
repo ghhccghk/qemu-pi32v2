@@ -56,7 +56,9 @@
 #define WL83_RAND64_BASE 0x00fc4800
 #define WL83_PMU_BASE 0x00ffe0c0
 #define WL83_PMU_RELEASE BIT(0)
-#define WL83_PMU_HOLD_EXIT (BIT(2) | BIT(3))
+#define WL83_PMU_HELD BIT(1)
+#define WL83_PMU_RUN BIT(2)
+#define WL83_PMU_HOLD_EXIT (WL83_PMU_RUN | BIT(3))
 #define WL83_NSC_NS 0x00ffe0e8
 #define WL83_CORE_STRIDE 0x800
 #define WL83_CPU1_BOOT_VECTOR 0x0011fff8
@@ -125,14 +127,20 @@ static void wl83_cpu1_start(CPUState *cpu, run_on_cpu_data data)
 
 static void wl83_pmu_wake(CPUState *cpu, run_on_cpu_data data)
 {
+    qatomic_set(&PI32V2_CPU(cpu)->idle_hold, PI32V2_IDLE_HOLD_NONE);
     cpu->halted = false;
 }
 
 static uint64_t wl83_pmu_read(void *opaque, hwaddr addr, unsigned size)
 {
     WL83CorePMU *pmu = opaque;
+    uint32_t value = pmu->regs[addr / sizeof(uint32_t)];
 
-    return pmu->regs[addr / sizeof(uint32_t)];
+    if (!addr && pmu->cpu &&
+        qatomic_read(&PI32V2_CPU(pmu->cpu)->idle_hold) == PI32V2_IDLE_HOLD_ACTIVE) {
+        value |= WL83_PMU_HELD;
+    }
+    return value;
 }
 
 static MemTxResult wl83_pmu_write(void *opaque, hwaddr addr, uint64_t value,
@@ -140,6 +148,9 @@ static MemTxResult wl83_pmu_write(void *opaque, hwaddr addr, uint64_t value,
 {
     WL83CorePMU *pmu = opaque;
 
+    if (!addr) {
+        value &= ~WL83_PMU_HELD;
+    }
     if (!addr && pmu->secondary &&
         (value & WL83_PMU_RELEASE) && !(pmu->regs[0] & WL83_PMU_RELEASE)) {
         MemTxResult result;
@@ -159,6 +170,11 @@ static MemTxResult wl83_pmu_write(void *opaque, hwaddr addr, uint64_t value,
         }
         async_run_on_cpu(pmu->cpu, wl83_cpu1_start,
                          RUN_ON_CPU_HOST_ULONG(entry));
+    } else if (!addr && pmu->cpu && current_cpu == pmu->cpu) {
+        /* dsp_corex_enter_hold clears bit 2 before executing IDLE. */
+        qatomic_set(&PI32V2_CPU(pmu->cpu)->idle_hold,
+                   (value & WL83_PMU_RUN) ? PI32V2_IDLE_HOLD_NONE :
+                   PI32V2_IDLE_HOLD_ARMED);
     } else if (!addr && pmu->cpu && current_cpu != pmu->cpu &&
                (value & WL83_PMU_HOLD_EXIT) == WL83_PMU_HOLD_EXIT &&
                (!pmu->secondary || (value & WL83_PMU_RELEASE))) {
