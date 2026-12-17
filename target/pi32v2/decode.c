@@ -231,7 +231,7 @@ static const struct PI32V2Encoding {
     { 0xff88, 0x1a00, PI32V2_LSL_RRR, 2 },
     { 0xff00, 0xdb00, PI32V2_MUL_LD_W_PAR, 4 },
     { 0xffff, 0xe1c8, PI32V2_LSR_RRR, 4 },
-    { 0xffff, 0xf1c8, PI32V2_SHIFT_RRR_MEM_W_PAR, 6 },
+    { 0xffff, 0xf1c8, PI32V2_SHIFT_RRR_MEM_PAR, 6 },
     { 0xffff, 0xe1c0, PI32V2_LSL, 4 },
     { 0xffff, 0xe1d0, PI32V2_SHIFT_PAIR_IMM, 4 },
     { 0xffff, 0xe1d8, PI32V2_SHIFT_PAIR_REG, 4 },
@@ -586,7 +586,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LSR_RRR:
     case PI32V2_ASR_RRR:
     case PI32V2_SAT_LSL_RRR:
-    case PI32V2_SHIFT_RRR_MEM_W_PAR: {
+    case PI32V2_SHIFT_RRR_MEM_PAR: {
         static const PI32V2Opcode shifts[] = {
             PI32V2_LSL_RRR, PI32V2_SAT_LSL_RRR, PI32V2_LSR_RRR, PI32V2_ASR_RRR,
         };
@@ -605,7 +605,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if (encoding->length == 6) {
             unsigned suffix = words[2] & 0xe088;
 
-            if (suffix != 0x6000 && suffix != 0x6080) {
+            if (suffix != 0x6000 && suffix != 0x6080 &&
+                !(suffix == 0x4008 && shifts[selector] == PI32V2_LSR_RRR)) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }

@@ -875,15 +875,16 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_SAT_LSL_RRR:
         gen_shift_rrr(insn);
         break;
-    case PI32V2_SHIFT_RRR_MEM_W_PAR: {
+    case PI32V2_SHIFT_RRR_MEM_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ (uint16_t)insn.extra });
         TCGv_i32 addr = gen_address(mem);
         TCGv_i32 loaded = NULL;
 
         /* Use the original base and store value before the shift writes back. */
-        if (mem.op == PI32V2_LD_W) {
+        if (mem.op == PI32V2_LD_W || mem.op == PI32V2_LD_BU) {
             loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            tcg_gen_qemu_ld_i32(loaded, addr, 0,
+                                mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
         } else {
             tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
         }
