@@ -426,10 +426,10 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     }
     case PI32V2_LI_MODIMM_MEM_PAR: {
         unsigned suffix = words[2] & 0xe088;
-        bool stack_store = (words[2] & 0xe0d0) == 0x2080;
+        unsigned stack_suffix = words[2] & 0xe0d0;
 
-        if (!stack_store && suffix != 0x6000 && suffix != 0x6080 &&
-            suffix != 0x6088) {
+        if (stack_suffix != 0x2000 && stack_suffix != 0x2080 &&
+            suffix != 0x6000 && suffix != 0x6080 && suffix != 0x6088) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
