@@ -1395,6 +1395,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_AND_IMM_ST_SP_PAR:
     case PI32V2_EXT_B_U_ST_SP_PAR:
+    case PI32V2_EXT_B_S_ST_B_PAR:
     case PI32V2_EXT_L_U_ST_SP_PAR:
     case PI32V2_OR_RR_ST_SP_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
@@ -1410,6 +1411,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_or_i32(regs[insn.rd], regs[insn.rd], regs[insn.rs]);
         } else if (insn.op == PI32V2_EXT_L_U_ST_SP_PAR) {
             tcg_gen_ext16u_i32(regs[insn.rd], regs[insn.rs]);
+        } else if (insn.op == PI32V2_EXT_B_S_ST_B_PAR) {
+            tcg_gen_ext8s_i32(regs[insn.rd], regs[insn.rs]);
         } else {
             tcg_gen_ext8u_i32(regs[insn.rd], regs[insn.rs]);
         }
