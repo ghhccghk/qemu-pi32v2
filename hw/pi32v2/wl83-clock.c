@@ -29,7 +29,8 @@ enum {
     DMC_PLL_NR = 0x3c,
     DMC_SIZE = 0x40,
     VDOCK_BASE = 0x00fe0b00,
-    VDOCK_WORDS = 2,
+    VDOCK_DPI_WORD = 2,
+    VDOCK_WORDS = 4,
     VDOCK_CONFIG_MASK = 0xff | BIT(9) | BIT(10),
     DSI_PHY_CON0 = 0x00f4c8c8,
     DSI_PHY_STARTUP_MASK = 0x0003ffff,
@@ -302,6 +303,10 @@ static MemTxResult wl83_vdock_write(void *opaque, hwaddr addr, uint64_t value,
     WL83Clock *s = opaque;
     unsigned index = addr / sizeof(s->vdock_config[0]);
 
+    if (index == VDOCK_DPI_WORD) {
+        qemu_log_mask(LOG_UNIMP, "wl83-vdock: unsupported DPI configuration\n");
+        return MEMTX_ERROR;
+    }
     if (value & ~((uint64_t)VDOCK_CONFIG_MASK)) {
         qemu_log_mask(LOG_UNIMP, "wl83-vdock: unsupported control bits %#"
                       PRIx64 " at %#" HWADDR_PRIx "\n", value,
@@ -309,7 +314,7 @@ static MemTxResult wl83_vdock_write(void *opaque, hwaddr addr, uint64_t value,
         return MEMTX_ERROR;
     }
     /*
-     * The SDK first clears PUB_CON and EVA_CON, then updates the source,
+     * The SDK first clears PUB_CON, EVA_CON and GPU_CON, then updates the source,
      * divider and bits 9 and 10 with read-modify-write operations. Keep
      * that configuration available for readback. Clock outputs are pending
      * hardware evidence.
