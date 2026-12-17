@@ -49,6 +49,8 @@
 #define WL83_L1P_ENABLE BIT(0)
 #define WL83_L1P_WAY_MASK (0xff << 8)
 #define WL83_L1P_IDLE BIT(31)
+#define WL83_L1P_FLUSH_LINE 0x00ff05c8
+#define WL83_L1P_FLUSH_INVALIDATE_LINE 0x00ff05cc
 #define WL83_L1P_INVALIDATE_LINE 0x00ff05d4
 #define WL83_L1P_TAG_BASE 0x0037c000
 #define WL83_L1P_TAG_SCAN_SIZE (1024 * 8)
@@ -107,7 +109,7 @@ typedef struct WL83Core {
     MemoryRegion l1p_con_iomem;
     MemoryRegion l1p_tags;
     MemoryRegion l1p_aux_tags;
-    MemoryRegion l1p_invalidate;
+    MemoryRegion l1p_line_commands;
     CPUState *cpu;
     uint32_t tick[3];
     QEMUTimer *tick_timer;
@@ -1182,16 +1184,30 @@ static const MemoryRegionOps wl83_cache_tag_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
-static void wl83_l1p_invalidate_write(void *opaque, hwaddr addr, uint64_t value,
-                                     unsigned size)
+static bool wl83_l1p_line_accepts(void *opaque, hwaddr addr, unsigned size,
+                                  bool is_write, MemTxAttrs attrs)
 {
-    /* Coherent direct boot has no guest L1P line to invalidate. */
+    return is_write &&
+           (addr == 0 ||
+            addr == WL83_L1P_FLUSH_INVALIDATE_LINE - WL83_L1P_FLUSH_LINE ||
+            addr == WL83_L1P_INVALIDATE_LINE - WL83_L1P_FLUSH_LINE);
 }
 
-static const MemoryRegionOps wl83_l1p_invalidate_ops = {
-    .write = wl83_l1p_invalidate_write,
+static void wl83_l1p_line_write(void *opaque, hwaddr addr, uint64_t value,
+                                unsigned size)
+{
+    /* CPU and DMA already share coherent memory in the direct-boot model. */
+    trace_wl83_l1p_line_command(WL83_L1P_FLUSH_LINE + addr, value);
+}
+
+static const MemoryRegionOps wl83_l1p_line_ops = {
+    .write = wl83_l1p_line_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
-    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .valid = {
+        .min_access_size = 4,
+        .max_access_size = 4,
+        .accepts = wl83_l1p_line_accepts,
+    },
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
@@ -1298,10 +1314,11 @@ void wl83_core_init(CPUState *cpu)
                               "wl83-l1p.aux-tags", WL83_L1P_AUX_TAG_SIZE);
         memory_region_add_subregion(get_system_memory(), WL83_L1P_AUX_TAG_BASE,
                                     &s->l1p_aux_tags);
-        memory_region_init_io(&s->l1p_invalidate, NULL, &wl83_l1p_invalidate_ops,
-                              s, "wl83-l1p.invalidate", 4);
-        memory_region_add_subregion(get_system_memory(), WL83_L1P_INVALIDATE_LINE,
-                                    &s->l1p_invalidate);
+        memory_region_init_io(&s->l1p_line_commands, NULL, &wl83_l1p_line_ops,
+                              s, "wl83-l1p.line-commands",
+                              WL83_L1P_INVALIDATE_LINE - WL83_L1P_FLUSH_LINE + 4);
+        memory_region_add_subregion(get_system_memory(), WL83_L1P_FLUSH_LINE,
+                                    &s->l1p_line_commands);
     }
     qemu_register_reset(wl83_core_reset, s);
 }

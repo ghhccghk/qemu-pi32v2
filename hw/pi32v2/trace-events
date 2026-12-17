@@ -1,4 +1,5 @@
 # wl83-core.c
+wl83_l1p_line_command(uint32_t port, uint32_t address) "port=0x%08" PRIx32 " address=0x%08" PRIx32
 wl83_periodic_timer_expired(uint64_t base, uint32_t con, int64_t time_ns) "base=0x%08" PRIx64 " con=0x%04" PRIx32 " time_ns=%" PRId64
 wl83_timer5_count_write(uint32_t count, int64_t time_ns) "count=%" PRIu32 " time_ns=%" PRId64
 wl83_timer5_capture(int level, uint32_t count, int64_t time_ns) "level=%d count=%" PRIu32 " time_ns=%" PRId64
