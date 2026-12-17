@@ -26,6 +26,7 @@
 #include "wl83-crc.h"
 #include "wl83-dcp.h"
 #include "wl83-dma2d.h"
+#include "wl83-gpcnt.h"
 #include "wl83-gpio.h"
 #include "wl83-gpu.h"
 #include "wl83-iic.h"
@@ -145,6 +146,7 @@ struct WL83ELFMachineState {
     bool nor_tail;
     bool nor_fill_xip;
     bool mcpwm_storage;
+    bool gpcnt_capture;
     bool dma2d_poll;
     bool gpu_clear;
     bool sdram_protection_storage;
@@ -894,6 +896,8 @@ static void wl83_elf_init(MachineState *machine)
         wl83_spi2_init(s->secondary, peer);
     }
     s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
+                                          s->gpcnt_capture ?
+                                          wl83_gpcnt_init(boot->cpu) : NULL,
                                           s->gpio_inputs_configured,
                                           s->gpio_porta, s->gpio_portc,
                                           iic, s->gpio_iic);
@@ -1288,6 +1292,22 @@ static void wl83_elf_set_gpu_clear(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->gpu_clear = value;
 }
 
+static bool wl83_elf_get_gpcnt_capture(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->gpcnt_capture;
+}
+
+static void wl83_elf_set_gpcnt_capture(Object *obj, bool value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure gpcnt-capture at startup");
+        return;
+    }
+    s->gpcnt_capture = value;
+}
+
 static bool wl83_elf_get_mcpwm_storage(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->mcpwm_storage;
@@ -1486,6 +1506,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_mcpwm_storage);
     object_class_property_set_description(oc, "mcpwm-storage",
         "Trace MCPWM register storage without emulating PWM output");
+    object_class_property_add_bool(oc, "gpcnt-capture",
+                                   wl83_elf_get_gpcnt_capture,
+                                   wl83_elf_set_gpcnt_capture);
+    object_class_property_set_description(oc, "gpcnt-capture",
+        "Count virtual GPIO rising edges in the SDK's PLL96 GPCNT window");
     object_class_property_add_bool(oc, "sdram-protection-storage",
                                    wl83_elf_get_sdram_protection_storage,
                                    wl83_elf_set_sdram_protection_storage);

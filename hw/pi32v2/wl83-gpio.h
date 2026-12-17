@@ -14,7 +14,8 @@ typedef enum WL83GPIOIIC {
 
 void wl83_gpio_init(WL83GPIOInputs *inputs, qemu_irq flash_cs, qemu_irq spi1_cs,
                     unsigned spi1_cs_pin, bool spi2_enabled);
-WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
+WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, qemu_irq gpcnt_cap,
+                                     bool configured,
                                      uint32_t porta, uint32_t portc,
                                      DeviceState *iic, WL83GPIOIIC gpio_iic);
 void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc);

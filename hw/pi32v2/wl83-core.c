@@ -31,6 +31,7 @@
 #define WL83_IRQ_UART2 9
 #define WL83_IRQ_SPI1 11
 #define WL83_IRQ_SARADC 15
+#define WL83_IRQ_GPCNT 16
 #define WL83_IRQ_PMU_SOFT 21
 #define WL83_IRQ_SPI2 28
 #define WL83_IRQ_CAN 36
@@ -125,6 +126,7 @@ typedef struct WL83Core {
     bool spi2_pending;
     bool can_pending;
     bool saradc_pending;
+    bool gpcnt_pending;
     bool pmu_soft_pending;
     bool ledc_pending;
     bool dcp_pending;
@@ -272,6 +274,8 @@ static int wl83_pending_irq(void *opaque)
     unsigned timer1_config = extract32(s->icfg[0], WL83_IRQ_TIMER1 * 4, 4);
     unsigned spi1_config = extract32(s->icfg[1], (WL83_IRQ_SPI1 % 8) * 4, 4);
     unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
+    unsigned gpcnt_config = extract32(s->icfg[WL83_IRQ_GPCNT / 8],
+                                     (WL83_IRQ_GPCNT % 8) * 4, 4);
     unsigned pmu_config = extract32(s->icfg[WL83_IRQ_PMU_SOFT / 8],
                                    (WL83_IRQ_PMU_SOFT % 8) * 4, 4);
     unsigned spi2_config = extract32(s->icfg[WL83_IRQ_SPI2 / 8],
@@ -318,6 +322,11 @@ static int wl83_pending_irq(void *opaque)
         (selected < 0 || (saradc_config >> 1) > priority)) {
         selected = WL83_IRQ_SARADC;
         priority = saradc_config >> 1;
+    }
+    if (s->gpcnt_pending && (gpcnt_config & 1) &&
+        (selected < 0 || (gpcnt_config >> 1) > priority)) {
+        selected = WL83_IRQ_GPCNT;
+        priority = gpcnt_config >> 1;
     }
     if (s->pmu_soft_pending && (pmu_config & 1) &&
         (selected < 0 || (pmu_config >> 1) > priority)) {
@@ -398,6 +407,14 @@ void wl83_core_set_saradc_irq(CPUState *cpu, bool level)
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
     s->saradc_pending = level;
+    wl83_irq_update(s);
+}
+
+void wl83_core_set_gpcnt_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->gpcnt_pending = level;
     wl83_irq_update(s);
 }
 
@@ -1244,6 +1261,7 @@ static void wl83_core_reset(void *opaque)
     s->spi2_pending = false;
     s->can_pending = false;
     s->saradc_pending = false;
+    s->gpcnt_pending = false;
     s->pmu_soft_pending = false;
     s->ledc_pending = false;
     s->dcp_pending = false;

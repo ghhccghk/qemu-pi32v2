@@ -29,17 +29,18 @@ typedef struct WL83GPIOInput {
 
 #define WL83_GP_ICH_COUNT 12
 #define WL83_ICH_IOMC1 0x00fc7030
+#define WL83_ICH_IOMC3 0x00fc7038
 #define WL83_GP_ICH0 0x00fc6c00
 
 struct WL83GPIOInputs {
     WL83GPIOInput porta, portb, portc;
     WL83GPIOInput portd;
     WL83GPIOIICBus iic;
-    MemoryRegion pfi_iomem, iomc_iomem;
+    MemoryRegion pfi_iomem, iomc1_iomem, iomc3_iomem;
     MemoryRegion pd7_out_iomem, sdc_iomc_iomem;
-    qemu_irq timer5_cap;
+    qemu_irq timer5_cap, gpcnt_cap;
     uint32_t pfi[WL83_GP_ICH_COUNT];
-    uint32_t iomc;
+    uint32_t iomc1, iomc3;
     uint32_t pd7_out, sdc_iomc0;
     uint32_t pd7_out_initial, sdc_iomc0_initial;
 };
@@ -141,11 +142,13 @@ static void wl83_gpio_route_reset(void *opaque)
 {
     WL83GPIOInputs *s = opaque;
 
-    s->iomc = 0;
+    s->iomc1 = 0;
+    s->iomc3 = 0;
     memset(s->pfi, 0, sizeof(s->pfi));
 }
 
-WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
+WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, qemu_irq gpcnt_cap,
+                                     bool configured,
                                      uint32_t porta, uint32_t portc,
                                      DeviceState *iic, WL83GPIOIIC gpio_iic)
 {
@@ -153,12 +156,16 @@ WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
     MemoryRegion *memory = get_system_memory();
 
     s->timer5_cap = timer5_cap;
+    s->gpcnt_cap = gpcnt_cap;
     memory_region_init_io(&s->pfi_iomem, NULL, &wl83_gpio_route_ops, s->pfi,
                           "wl83-gp-ich", sizeof(s->pfi));
     memory_region_add_subregion(memory, WL83_GP_ICH0, &s->pfi_iomem);
-    memory_region_init_io(&s->iomc_iomem, NULL, &wl83_gpio_route_ops, &s->iomc,
-                          "wl83-ich-iomc1", sizeof(s->iomc));
-    memory_region_add_subregion(memory, WL83_ICH_IOMC1, &s->iomc_iomem);
+    memory_region_init_io(&s->iomc1_iomem, NULL, &wl83_gpio_route_ops, &s->iomc1,
+                          "wl83-ich-iomc1", sizeof(s->iomc1));
+    memory_region_add_subregion(memory, WL83_ICH_IOMC1, &s->iomc1_iomem);
+    memory_region_init_io(&s->iomc3_iomem, NULL, &wl83_gpio_route_ops, &s->iomc3,
+                          "wl83-ich.iomc3", sizeof(s->iomc3));
+    memory_region_add_subregion(memory, WL83_ICH_IOMC3, &s->iomc3_iomem);
     qemu_register_reset(wl83_gpio_route_reset, s);
 
     if (configured || gpio_iic == WL83_GPIO_IIC_PA06_PA07) {
@@ -188,22 +195,29 @@ WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
     return s;
 }
 
-void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc)
+static void wl83_gpio_capture_edge(WL83GPIOInputs *s, unsigned channel,
+                                   uint32_t changes, qemu_irq capture)
 {
-    unsigned channel = extract32(s->iomc, 25, 5);
-    uint32_t changes = s->porta.levels ^ porta;
     unsigned pin;
 
-    s->porta.levels = porta;
-    s->portc.levels = portc;
     if (channel >= ARRAY_SIZE(s->pfi)) {
         return;
     }
     pin = s->pfi[channel];
     /* The SDK's GPIO input map assigns selectors 1 through 16 to PORTA. */
     if (pin >= 1 && pin <= 16 && (changes & BIT(pin - 1))) {
-        qemu_set_irq(s->timer5_cap, !!(porta & BIT(pin - 1)));
+        qemu_set_irq(capture, !!(s->porta.levels & BIT(pin - 1)));
     }
+}
+
+void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc)
+{
+    uint32_t changes = s->porta.levels ^ porta;
+
+    s->porta.levels = porta;
+    s->portc.levels = portc;
+    wl83_gpio_capture_edge(s, extract32(s->iomc1, 25, 5), changes, s->timer5_cap);
+    wl83_gpio_capture_edge(s, extract32(s->iomc3, 20, 5), changes, s->gpcnt_cap);
 }
 
 static uint64_t wl83_gpio_read(void *opaque, hwaddr addr, unsigned size)
@@ -307,7 +321,6 @@ void wl83_gpio_init(WL83GPIOInputs *inputs, qemu_irq flash_cs, qemu_irq spi1_cs,
         { 0x00fc6c7c, 4, "wl83-imap.iic2-sda" },
         { 0x00fc6c84, 4, "wl83-imap.uart1-rx" },
         { 0x00fc6c88, 4, "wl83-imap.uart2-rx" },
-        { 0x00fc7038, 4, "wl83-ich.iomc3" },
         { 0x00fc6810, 4, "wl83-omap.pa4" },
         { 0x00fc6814, 4, "wl83-omap.pa5" },
         { 0x00fc6914, 4, "wl83-omap.pe7" },
