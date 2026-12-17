@@ -1139,7 +1139,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "spi1-peer-no-cs",
                                           "Keep the SPI1 byte peer selected");
     object_class_property_set_description(oc, "spi2-peer",
-        "Chardev providing input bytes to the SPI2 slave");
+        "SPI2 byte-stream peer for slave RX and master TX");
     object_class_property_add_link(oc, "canbus", TYPE_CAN_BUS,
                                    offsetof(WL83ELFMachineState, canbus),
                                    object_property_allow_set_link,

@@ -18,7 +18,11 @@ enum {
     SPI2_CON1 = 20,
     SPI2_ENABLE = BIT(0),
     SPI2_SLAVE = BIT(1),
-    SPI2_WIDTH = BIT(2) | BIT(10) | BIT(11),
+    SPI2_ALT = BIT(2),
+    SPI2_STANDARD = BIT(3),
+    SPI2_DUAL = BIT(10),
+    SPI2_QUAD = BIT(11),
+    SPI2_WIDTH = SPI2_ALT | SPI2_STANDARD | SPI2_DUAL | SPI2_QUAD,
     SPI2_RX = BIT(12),
     SPI2_IRQ_ENABLE = BIT(13),
     SPI2_ACK = BIT(14),
@@ -50,8 +54,42 @@ static void wl83_spi2_update_irq(WL83SPI2 *s)
 static bool wl83_spi2_receiving(WL83SPI2 *s)
 {
     const uint32_t mode = SPI2_ENABLE | SPI2_SLAVE | SPI2_RX;
+    const uint32_t unsupported = SPI2_WIDTH & ~SPI2_STANDARD;
 
-    return (s->con & (mode | SPI2_WIDTH)) == mode;
+    return (s->con & (mode | unsupported)) == mode;
+}
+
+static bool wl83_spi2_transmitting(WL83SPI2 *s)
+{
+    const uint32_t mask = SPI2_ENABLE | SPI2_SLAVE | SPI2_RX | SPI2_WIDTH;
+    uint32_t mode = s->con & mask;
+
+    return mode == (SPI2_ENABLE | SPI2_STANDARD) ||
+           mode == (SPI2_ENABLE | SPI2_DUAL);
+}
+
+static MemTxResult wl83_spi2_transmit(WL83SPI2 *s, uint32_t count)
+{
+    uint8_t buf[4096];
+    dma_addr_t addr = s->adr;
+
+    while (count) {
+        unsigned chunk = MIN(count, sizeof(buf));
+        MemTxResult result = dma_memory_read(&address_space_memory, addr, buf,
+                                             chunk, spi2_dma_attrs);
+
+        if (result != MEMTX_OK ||
+            qemu_chr_fe_write_all(&s->peer, buf, chunk) != chunk) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "wl83-spi2: TX DMA failed at 0x%" PRIx64 "\n", addr);
+            return MEMTX_ERROR;
+        }
+        addr += chunk;
+        count -= chunk;
+    }
+    s->con |= SPI2_DONE;
+    wl83_spi2_update_irq(s);
+    return MEMTX_OK;
 }
 
 static int wl83_spi2_can_receive(void *opaque)
@@ -122,21 +160,29 @@ static MemTxResult wl83_spi2_write(void *opaque, hwaddr addr, uint64_t value,
     case SPI2_ADR:
         s->adr = value;
         break;
-    case SPI2_CNT:
+    case SPI2_CNT: {
+        bool tx = wl83_spi2_transmitting(s);
+        DMADirection dir = tx ? DMA_DIRECTION_TO_DEVICE
+                              : DMA_DIRECTION_FROM_DEVICE;
+
         if (value &&
-            (!wl83_spi2_receiving(s) ||
+            ((!tx && !wl83_spi2_receiving(s)) ||
              s->adr + value > (1ULL << 32) ||
-             !dma_memory_valid(&address_space_memory, s->adr, value,
-                               DMA_DIRECTION_FROM_DEVICE, spi2_dma_attrs))) {
+             !dma_memory_valid(&address_space_memory, s->adr, value, dir,
+                               spi2_dma_attrs))) {
             qemu_log_mask(LOG_GUEST_ERROR,
-                          "wl83-spi2: unsupported RX DMA 0x%x + 0x%" PRIx64
+                          "wl83-spi2: unsupported DMA 0x%x + 0x%" PRIx64
                           " (CON 0x%x)\n", s->adr, value, s->con);
             return MEMTX_ERROR;
+        }
+        if (tx && value) {
+            return wl83_spi2_transmit(s, value);
         }
         s->cursor = s->adr;
         s->remaining = value;
         qemu_chr_fe_accept_input(&s->peer);
         break;
+    }
     default:
         g_assert_not_reached();
     }
