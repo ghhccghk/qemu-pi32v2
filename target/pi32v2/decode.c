@@ -166,6 +166,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xe930, PI32V2_IF_GE_U12, 4 },
     { 0xfff0, 0xe920, PI32V2_IF_GE_MODIMM, 4 },
     { 0xfff0, 0xeeb0, PI32V2_IFS_LE_S12, 4 },
+    { 0xfff0, 0xeea0, PI32V2_IFS_LE_MODIMM, 4 },
     { 0xfff0, 0xee30, PI32V2_IFS_GT_S12, 4 },
     { 0xfff0, 0xedb0, PI32V2_IFS_LT_S12, 4 },
     { 0xfff0, 0xeda0, PI32V2_IFS_LT_MODIMM, 4 },
@@ -1525,6 +1526,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_IFS_GE_S12:
     case PI32V2_IFS_LE_S12:
+    case PI32V2_IFS_LE_MODIMM:
     case PI32V2_IFS_GT_S12:
     case PI32V2_IFS_LT_S12:
     case PI32V2_IFS_LT_MODIMM:
@@ -1548,6 +1550,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         } else if (insn.op == PI32V2_IF_NE_AND_IMM || insn.op == PI32V2_IF_EQ_AND_IMM ||
                    insn.op == PI32V2_IF_GT_MODIMM ||
                    insn.op == PI32V2_IF_LE_MODIMM ||
+                   insn.op == PI32V2_IFS_LE_MODIMM ||
                    insn.op == PI32V2_IF_GE_MODIMM ||
                    insn.op == PI32V2_IFS_LT_MODIMM ||
                    (insn.op == PI32V2_IF_EQ_IMM && !(first & 16))) {

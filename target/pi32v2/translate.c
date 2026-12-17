@@ -420,6 +420,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IF_GE_U12:
     case PI32V2_IF_GE_MODIMM:
     case PI32V2_IFS_LE_S12:
+    case PI32V2_IFS_LE_MODIMM:
     case PI32V2_IFS_GT_S12:
     case PI32V2_IFS_LT_S12:
     case PI32V2_IFS_LT_MODIMM:
@@ -449,6 +450,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         TCGCond cond = (insn.op == PI32V2_IFS_GE_S12 ||
                         insn.op == PI32V2_IFS_GE_RR) ? TCG_COND_GE :
                        (insn.op == PI32V2_IFS_LE_S12 ||
+                        insn.op == PI32V2_IFS_LE_MODIMM ||
                         insn.op == PI32V2_IFS_LE_RR) ? TCG_COND_LE :
                        (insn.op == PI32V2_IFS_GT_RR ||
                         insn.op == PI32V2_IFS_GT_S12) ? TCG_COND_GT :
