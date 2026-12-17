@@ -414,7 +414,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             unsigned suffix = words[2] & 0xe088;
             bool shared_data = (words[2] & 7) == insn.rd;
             bool word_pair = (suffix == 0x6000 &&
-                              (shared_data || insn.op == PI32V2_FTOI_TRUNC)) ||
+                              (shared_data || insn.op == PI32V2_FTOI_TRUNC ||
+                               insn.op == PI32V2_FMUL)) ||
                              (suffix == 0x6080 && shared_data);
             bool stack_pair = (words[2] & 0xe0d0) == 0x2000 &&
                               insn.op != PI32V2_FSUB && insn.op != PI32V2_FMUL &&
