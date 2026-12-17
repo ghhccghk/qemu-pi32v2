@@ -156,7 +156,7 @@ static bool wl83_nor_load_sdram(const uint8_t *app, size_t app_size,
 
 uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
                           uint32_t sdram_base, uint64_t sdram_size,
-                          Error **errp)
+                          GBytes **xip, Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
@@ -300,6 +300,11 @@ uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
         error_setg(errp, "wl83-nor: nor-tail requires an SDK VM record");
         return 0;
     }
+    if (xip && compressed) {
+        error_setg(errp,
+                   "wl83-nor: nor-fill-xip requires an XIP app.bin record");
+        return 0;
+    }
     if (boot) {
         if (compressed && !wl83_nor_load_sdram(mapped + app_offset, app_size,
                                               entry, sdram_base, sdram_size,
@@ -307,6 +312,12 @@ uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
             return 0;
         }
         rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
+    }
+    if (xip) {
+        g_autoptr(GBytes) decoded = g_bytes_new_take(g_steal_pointer(&raw),
+                                                     nor_size);
+
+        *xip = g_bytes_new_from_bytes(decoded, flash_base, mapped_size);
     }
     mapping->xip_size = mapped_size;
     return entry;

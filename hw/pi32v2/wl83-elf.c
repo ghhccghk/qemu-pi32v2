@@ -137,6 +137,7 @@ struct WL83ELFMachineState {
     uint64_t xip_size;
     bool boot_nor;
     bool nor_tail;
+    bool nor_fill_xip;
     bool mcpwm_storage;
     bool sdram_protection_storage;
     bool spi1_flash;
@@ -266,11 +267,54 @@ typedef struct WL83ELFBoot {
     WL83ELFMachineState *machine;
 } WL83ELFBoot;
 
-static bool wl83_elf_check(const char *path, size_t ram_size, size_t xip_limit,
-                           size_t *code_size, Error **errp)
+typedef struct WL83ELFXipRange {
+    size_t start;
+    size_t end;
+} WL83ELFXipRange;
+
+static int wl83_elf_xip_range_compare(gconstpointer a, gconstpointer b)
+{
+    const WL83ELFXipRange *left = a, *right = b;
+
+    return (left->start > right->start) - (left->start < right->start);
+}
+
+static bool wl83_elf_load_nor_gaps(GArray *ranges, const uint8_t *nor,
+                                  size_t length, Error **errp)
+{
+    uint32_t base = wl83_elf_regions[WL83_CODE].base;
+    size_t offset = 0;
+
+    g_array_sort(ranges, wl83_elf_xip_range_compare);
+    for (unsigned i = 0; i < ranges->len; i++) {
+        WL83ELFXipRange range = g_array_index(ranges, WL83ELFXipRange, i);
+
+        if (range.start < offset) {
+            error_setg(errp, "wl83-elf: overlapping XIP PT_LOAD segments");
+            return false;
+        }
+        /* The ELF loader owns the full p_memsz range, including zero-fill. */
+        if (offset < range.start) {
+            rom_add_blob_fixed("wl83-nor.xip-gap", nor + offset,
+                               range.start - offset, base + offset);
+        }
+        offset = range.end;
+    }
+    if (offset < length) {
+        rom_add_blob_fixed("wl83-nor.xip-gap", nor + offset,
+                           length - offset, base + offset);
+    }
+    return true;
+}
+
+static bool wl83_elf_prepare(const char *path, size_t ram_size,
+                             size_t xip_limit, const uint32_t *nor_entry,
+                             GBytes *nor_xip, size_t *code_size, Error **errp)
 {
     g_autoptr(GError) map_error = NULL;
     g_autoptr(GMappedFile) file = g_mapped_file_new(path, false, &map_error);
+    g_autoptr(GArray) ranges = NULL;
+    const uint8_t *nor = NULL;
     Elf32_Ehdr eh;
     const char *bytes;
     size_t length;
@@ -284,6 +328,10 @@ static bool wl83_elf_check(const char *path, size_t ram_size, size_t xip_limit,
     if (!file) {
         error_setg(errp, "%s", map_error->message);
         return false;
+    }
+    if (nor_xip) {
+        nor = g_bytes_get_data(nor_xip, NULL);
+        ranges = g_array_new(false, false, sizeof(WL83ELFXipRange));
     }
     length = g_mapped_file_get_length(file);
     bytes = g_mapped_file_get_contents(file);
@@ -350,10 +398,29 @@ static bool wl83_elf_check(const char *path, size_t ram_size, size_t xip_limit,
                        i, addr, memsz);
             return false;
         }
+        if (nor && region == &wl83_elf_regions[WL83_CODE]) {
+            WL83ELFXipRange range = {
+                .start = addr - region->base,
+                .end = end - region->base,
+            };
+
+            if (memcmp(nor + range.start, bytes + offset, filesz) ||
+                !buffer_is_zero(nor + range.start + filesz, memsz - filesz)) {
+                error_setg(errp, "wl83-elf: XIP PT_LOAD %u at 0x%x differs "
+                           "from the decoded SDK NOR", i, addr);
+                return false;
+            }
+            g_array_append_val(ranges, range);
+        }
         valid_entry |= (flags & PF_X) && entry >= addr && entry - addr < filesz;
     }
     if (valid_entry) {
-        return true;
+        if (nor_entry && entry != *nor_entry) {
+            error_setg(errp,
+                       "wl83-elf: ELF entry differs from the SDK NOR entry");
+            return false;
+        }
+        return !nor || wl83_elf_load_nor_gaps(ranges, nor, xip_limit, errp);
     }
 invalid:
     error_setg(errp, "%s is not a supported WL83 ELF executable", path);
@@ -546,6 +613,7 @@ static void wl83_elf_init(MachineState *machine)
     WL83ELFMachineState *s = WL83_ELF_MACHINE(machine);
     const char *path = machine->kernel_filename;
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
+    g_autoptr(GBytes) nor_xip = NULL;
     size_t code_size = wl83_elf_regions[WL83_CODE].size;
     size_t xip_limit = WL83_XIP_MAX_SIZE;
     uint32_t nor_entry = 0;
@@ -560,6 +628,10 @@ static void wl83_elf_init(MachineState *machine)
     if (s->nor_tail && (!path || s->xip_entry || s->boot_nor)) {
         error_report("wl83-elf: nor-tail requires an ELF -kernel "
                      "without boot-nor");
+        exit(EXIT_FAILURE);
+    }
+    if (s->nor_fill_xip && !s->nor_tail) {
+        error_report("wl83-elf: nor-fill-xip requires nor-tail=on");
         exit(EXIT_FAILURE);
     }
     if (!path && !s->boot_nor) {
@@ -599,6 +671,7 @@ static void wl83_elf_init(MachineState *machine)
     if (s->boot_nor || s->nor_tail) {
         nor_entry = wl83_nor_prepare(&s->nor_mapping, s->boot_nor,
                                      WL83_SDRAM_BASE, machine->ram_size,
+                                     s->nor_fill_xip ? &nor_xip : NULL,
                                      &error_fatal);
         code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
                                            TARGET_PAGE_SIZE));
@@ -607,8 +680,9 @@ static void wl83_elf_init(MachineState *machine)
         xip_limit = s->nor_mapping.xip_size;
     }
     if (!s->boot_nor && !s->xip_entry) {
-        if (!wl83_elf_check(path, machine->ram_size, xip_limit, &code_size,
-                            &error_fatal)) {
+        if (!wl83_elf_prepare(path, machine->ram_size, xip_limit,
+                              s->nor_tail ? &nor_entry : NULL,
+                              nor_xip, &code_size, &error_fatal)) {
             return;
         }
         code_size = MAX(code_size, ROUND_UP(s->xip_size, TARGET_PAGE_SIZE));
@@ -661,10 +735,6 @@ static void wl83_elf_init(MachineState *machine)
                         ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
         if (size <= 0) {
             error_report("Cannot load %s: %s", path, load_elf_strerror(size));
-            exit(EXIT_FAILURE);
-        }
-        if (s->nor_tail && boot->entry != nor_entry) {
-            error_report("wl83-elf: ELF entry differs from the SDK NOR entry");
             exit(EXIT_FAILURE);
         }
     } else {
@@ -1097,6 +1167,16 @@ static void wl83_elf_set_nor_tail(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->nor_tail = value;
 }
 
+static bool wl83_elf_get_nor_fill_xip(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->nor_fill_xip;
+}
+
+static void wl83_elf_set_nor_fill_xip(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->nor_fill_xip = value;
+}
+
 static bool wl83_elf_get_mcpwm_storage(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->mcpwm_storage;
@@ -1273,6 +1353,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_nor_tail);
     object_class_property_set_description(oc, "nor-tail",
         "Expose the live SDK MTD NOR no-decode tail alongside an ELF kernel");
+    object_class_property_add_bool(oc, "nor-fill-xip",
+                                   wl83_elf_get_nor_fill_xip,
+                                   wl83_elf_set_nor_fill_xip);
+    object_class_property_set_description(oc, "nor-fill-xip",
+        "Verify ELF XIP segments and fill the gaps from the paired SDK MTD NOR");
     object_class_property_add_bool(oc, "mcpwm-storage",
                                    wl83_elf_get_mcpwm_storage,
                                    wl83_elf_set_mcpwm_storage);
