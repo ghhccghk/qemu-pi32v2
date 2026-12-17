@@ -18,5 +18,7 @@ WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
                                      uint32_t porta, uint32_t portc,
                                      DeviceState *iic, WL83GPIOIIC gpio_iic);
 void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc);
+void wl83_gpio_sd0a_init(WL83GPIOInputs *s, uint32_t pd7_out, uint32_t sdc_iomc0,
+                       uint32_t portd);
 
 #endif

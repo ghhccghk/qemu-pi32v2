@@ -125,10 +125,14 @@ struct WL83ELFMachineState {
     bool rtc_calendar_configured;
     uint64_t rtc_calendar[2];
     bool gpio_inputs_configured;
+    bool gpio_sd0a_configured;
     WL83GPIOInputs *gpio_inputs;
     WL83GPIOIIC gpio_iic;
     uint32_t gpio_porta;
     uint32_t gpio_portc;
+    uint32_t gpio_portd;
+    uint32_t gpio_pd7_out;
+    uint32_t gpio_sdc_iomc0;
     WL83HandoffRegister nsc_ns[2];
     MemoryRegion rand64;
     WL83CorePMU pmu[2];
@@ -895,6 +899,10 @@ static void wl83_elf_init(MachineState *machine)
                                           iic, s->gpio_iic);
     wl83_gpio_init(s->gpio_inputs, wl83_spitz_init(&s->nor_flash), spi1_cs,
                    s->spi1_peer ? 0 : 1, s->spi2_peer != NULL);
+    if (s->gpio_sd0a_configured) {
+        wl83_gpio_sd0a_init(s->gpio_inputs, s->gpio_pd7_out, s->gpio_sdc_iomc0,
+                           s->gpio_portd);
+    }
     if (s->nor_mapping.raw_size) {
         /* SDK writes use SPITZ; the no-decode window reads the same array. */
         memory_region_init_io(&s->nor_raw, OBJECT(s), &wl83_nor_raw_ops, s,
@@ -1128,6 +1136,44 @@ static void wl83_elf_set_gpio_inputs(Object *obj, const char *value,
     if (s->gpio_inputs) {
         wl83_gpio_inputs_set(s->gpio_inputs, porta, portc);
     }
+}
+
+static char *wl83_elf_get_gpio_sd0a(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->gpio_sd0a_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("0x%08x:0x%08x:0x%08x", s->gpio_pd7_out,
+                           s->gpio_sdc_iomc0, s->gpio_portd);
+}
+
+static void wl83_elf_set_gpio_sd0a(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const char *sep;
+    uint64_t omap, iomc, portd;
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure gpio-sd0a at startup");
+        return;
+    }
+    if (g_str_equal(value, "unset")) {
+        s->gpio_sd0a_configured = false;
+        return;
+    }
+    if (parse_uint(value, &sep, 0, &omap) || *sep != ':' ||
+        parse_uint(sep + 1, &sep, 0, &iomc) || *sep != ':' ||
+        parse_uint_full(sep + 1, 0, &portd) ||
+        omap > UINT32_MAX || iomc > UINT32_MAX || portd > UINT32_MAX) {
+        error_setg(errp, "gpio-sd0a must be PD7_OUT:SDC_IOMC0:PORTD_IN (32-bit) or unset");
+        return;
+    }
+    s->gpio_pd7_out = omap;
+    s->gpio_sdc_iomc0 = iomc;
+    s->gpio_portd = portd;
+    s->gpio_sd0a_configured = true;
 }
 
 static const char * const wl83_gpio_iic_routes[] = {
@@ -1392,6 +1438,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_gpio_inputs);
     object_class_property_set_description(oc, "gpio-inputs",
         "External test levels for PORTA.IN and PORTC.IN (PORTA:PORTC or unset)");
+    object_class_property_add_str(oc, "gpio-sd0a", wl83_elf_get_gpio_sd0a,
+                                  wl83_elf_set_gpio_sd0a);
+    object_class_property_set_description(oc, "gpio-sd0a",
+        "SD0 group A clock probe (PD7_OUT:SDC_IOMC0:PORTD_IN or unset)");
     object_class_property_add_str(oc, "gpio-iic", wl83_elf_get_gpio_iic,
                                   wl83_elf_set_gpio_iic);
     object_class_property_set_description(oc, "gpio-iic",

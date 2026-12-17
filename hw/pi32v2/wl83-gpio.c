@@ -33,11 +33,15 @@ typedef struct WL83GPIOInput {
 
 struct WL83GPIOInputs {
     WL83GPIOInput porta, portb, portc;
+    WL83GPIOInput portd;
     WL83GPIOIICBus iic;
     MemoryRegion pfi_iomem, iomc_iomem;
+    MemoryRegion pd7_out_iomem, sdc_iomc_iomem;
     qemu_irq timer5_cap;
     uint32_t pfi[WL83_GP_ICH_COUNT];
     uint32_t iomc;
+    uint32_t pd7_out, sdc_iomc0;
+    uint32_t pd7_out_initial, sdc_iomc0_initial;
 };
 
 static uint64_t wl83_gpio_input_read(void *opaque, hwaddr addr, unsigned size)
@@ -106,6 +110,32 @@ static const MemoryRegionOps wl83_gpio_route_ops = {
     .valid = { .min_access_size = 4, .max_access_size = 4 },
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
+
+static void wl83_gpio_sd0a_reset(void *opaque)
+{
+    WL83GPIOInputs *s = opaque;
+
+    s->pd7_out = s->pd7_out_initial;
+    s->sdc_iomc0 = s->sdc_iomc0_initial;
+}
+
+void wl83_gpio_sd0a_init(WL83GPIOInputs *s, uint32_t pd7_out, uint32_t sdc_iomc0,
+                       uint32_t portd)
+{
+    MemoryRegion *memory = get_system_memory();
+
+    s->pd7_out_initial = pd7_out;
+    s->sdc_iomc0_initial = sdc_iomc0;
+    wl83_gpio_sd0a_reset(s);
+    memory_region_init_io(&s->pd7_out_iomem, NULL, &wl83_gpio_route_ops,
+                          &s->pd7_out, "wl83-omap.pd7", 4);
+    memory_region_add_subregion(memory, 0x00fc68d4, &s->pd7_out_iomem);
+    memory_region_init_io(&s->sdc_iomc_iomem, NULL, &wl83_gpio_route_ops,
+                          &s->sdc_iomc0, "wl83-sdc-iomc0", 4);
+    memory_region_add_subregion(memory, 0x00fc7018, &s->sdc_iomc_iomem);
+    wl83_gpio_input_init(&s->portd, 0x00fc7400, "wl83-portd.in", portd);
+    qemu_register_reset(wl83_gpio_sd0a_reset, s);
+}
 
 static void wl83_gpio_route_reset(void *opaque)
 {
