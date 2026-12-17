@@ -595,8 +595,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 
         if (length == 4) {
             PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
-            TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
-                            gen_stack_address(mem.imm) : gen_address(mem);
+            bool stack_word = mem.op == PI32V2_ST_W_SP ||
+                              mem.op == PI32V2_LD_W_SP;
+            TCGv_i32 addr = stack_word ? gen_stack_address(mem.imm) :
+                                        gen_address(mem);
 
             /* Use the old memory operands and write back after the access. */
             if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_W_SP) {

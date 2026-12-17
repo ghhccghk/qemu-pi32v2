@@ -1310,6 +1310,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_MOV_PAIR:
         if (encoding->length == 4) {
             unsigned suffix = words[1] & 0xe088;
+            unsigned stack_suffix = words[1] & 0xe0d0;
             unsigned dest_pair = first & 14;
             unsigned load_pair = words[1] & 6;
             unsigned base_pair = (words[1] >> 4) & 6;
@@ -1318,7 +1319,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
                            (suffix == 0x6008 && base_pair != dest_pair));
 
             if (suffix != 0x6000 && suffix != 0x6080 && !narrow &&
-                (words[1] & 0xe0d0) != 0x2080) {
+                stack_suffix != 0x2000 && stack_suffix != 0x2080) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
