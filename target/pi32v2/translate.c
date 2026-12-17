@@ -1620,18 +1620,37 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         goto set_nz;
     }
+    case PI32V2_DIV_S_PAIR:
     case PI32V2_DIV_U_PAIR: {
         TCGv_i64 dividend = tcg_temp_new_i64();
         TCGv_i64 divisor = tcg_temp_new_i64();
         TCGv_i64 safe_divisor = tcg_temp_new_i64();
         TCGv_i64 quotient = tcg_temp_new_i64();
         TCGv_i64 zero = tcg_constant_i64(0);
+        TCGv_i64 one = tcg_constant_i64(1);
+        bool is_signed = insn.op == PI32V2_DIV_S_PAIR;
 
         tcg_gen_concat_i32_i64(dividend, regs[insn.rs], regs[insn.rs + 1]);
-        tcg_gen_extu_i32_i64(divisor, regs[insn.extra]);
+        if (is_signed) {
+            tcg_gen_ext_i32_i64(divisor, regs[insn.extra]);
+        } else {
+            tcg_gen_extu_i32_i64(divisor, regs[insn.extra]);
+        }
         tcg_gen_movcond_i64(TCG_COND_EQ, safe_divisor, divisor, zero,
-                            tcg_constant_i64(1), divisor);
-        tcg_gen_divu_i64(quotient, dividend, safe_divisor);
+                            one, divisor);
+        if (is_signed) {
+            TCGv_i64 min_divisor = tcg_temp_new_i64();
+
+            /* INT64_MIN / -1 wraps to INT64_MIN on the guest. */
+            tcg_gen_movcond_i64(TCG_COND_EQ, min_divisor, divisor,
+                                tcg_constant_i64(-1), one, safe_divisor);
+            tcg_gen_movcond_i64(TCG_COND_EQ, safe_divisor, dividend,
+                                tcg_constant_i64(INT64_MIN), min_divisor,
+                                safe_divisor);
+            tcg_gen_div_i64(quotient, dividend, safe_divisor);
+        } else {
+            tcg_gen_divu_i64(quotient, dividend, safe_divisor);
+        }
         tcg_gen_movcond_i64(TCG_COND_EQ, quotient, divisor, zero, zero, quotient);
         tcg_gen_extr_i64_i32(regs[insn.rd], regs[insn.rd + 1], quotient);
         break;

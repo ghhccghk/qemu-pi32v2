@@ -438,10 +438,14 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.extra = words[2];
         break;
     }
+    case PI32V2_DIV_S_PAIR:
     case PI32V2_DIV_U_PAIR:
-        if (words[1] & 0x101f) {
+        if (words[1] & 0x001f) {
             insn.op = PI32V2_ILLEGAL;
             break;
+        }
+        if (words[1] & 0x1000) {
+            insn.op = PI32V2_DIV_S_PAIR;
         }
         insn.rd = (words[1] >> 12) & 14;
         insn.rs = (words[1] >> 4) & 14;
