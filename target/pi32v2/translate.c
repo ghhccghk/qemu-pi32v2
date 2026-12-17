@@ -1397,6 +1397,18 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_RSUB_MODIMM:
         gen_add_sub(regs[insn.rd], tcg_constant_i32(insn.imm), regs[insn.rs], true);
         break;
+    case PI32V2_RSUB_MODIMM_LD_SP_PAR: {
+        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
+        TCGv_i32 value = tcg_temp_new_i32();
+
+        tcg_gen_qemu_ld_i32(value, gen_stack_address(load.imm), 0, MO_LEUL);
+        gen_add_sub(regs[insn.rd], tcg_constant_i32(insn.imm), regs[insn.rs],
+                    true);
+        if (load.rd != insn.rd) {
+            tcg_gen_mov_i32(regs[load.rd], value);
+        }
+        break;
+    }
     case PI32V2_SUB_MODIMM:
         gen_add_sub(regs[insn.rd], regs[insn.rs], tcg_constant_i32(insn.imm), true);
         break;
