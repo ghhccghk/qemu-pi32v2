@@ -714,6 +714,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             case PI32V2_IFS_LE_RR:
                 insn.op = PI32V2_IFF_ULE_RR;
                 break;
+            case PI32V2_IFS_GT_RR:
+                insn.op = PI32V2_IFF_GT_RR;
+                break;
             case PI32V2_IF_EQ_RR:
                 insn.op = PI32V2_IFF_EQ_RR;
                 break;
@@ -2214,6 +2217,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_IFF_ULE_RR:
     case PI32V2_IFF_EQ_RR:
     case PI32V2_IFF_UNE_RR:
+    case PI32V2_IFF_GT_RR:
     case PI32V2_ADD_RRR_ST_W_PAR:
     case PI32V2_AND_IMM_LD_W_PAR:
     case PI32V2_OR_IMM_LD_BU_PAR:

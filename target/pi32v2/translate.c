@@ -429,6 +429,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IFF_ULE_RR:
     case PI32V2_IFF_EQ_RR:
     case PI32V2_IFF_UNE_RR:
+    case PI32V2_IFF_GT_RR:
     case PI32V2_IFS_GE_RR:
     case PI32V2_IFS_LT_RR:
     case PI32V2_IFS_GT_RR:
@@ -482,7 +483,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             goto unsupported;
         }
         if (insn.op == PI32V2_IFF_UGE_RR || insn.op == PI32V2_IFF_ULE_RR ||
-            insn.op == PI32V2_IFF_EQ_RR || insn.op == PI32V2_IFF_UNE_RR) {
+            insn.op == PI32V2_IFF_EQ_RR || insn.op == PI32V2_IFF_UNE_RR ||
+            insn.op == PI32V2_IFF_GT_RR) {
             PI32V2Opcode predicate;
 
             switch (insn.op) {
@@ -497,6 +499,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                 break;
             case PI32V2_IFF_UNE_RR:
                 predicate = PI32V2_BFUNE_RR;
+                break;
+            case PI32V2_IFF_GT_RR:
+                predicate = PI32V2_BFGT_RR;
                 break;
             default:
                 g_assert_not_reached();
