@@ -1980,6 +1980,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BNE_RR:
     case PI32V2_BGE_RR:
     case PI32V2_BLT_RR:
+    case PI32V2_BFUGE_RR:
     case PI32V2_BFLT_RR:
     case PI32V2_BFGE_RR:
     case PI32V2_BFULT_RR:
@@ -2021,6 +2022,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         TCGCond cond = TCG_COND_EQ;
 
         switch (insn.op) {
+        case PI32V2_BFUGE_RR:
         case PI32V2_BFLT_RR:
         case PI32V2_BFGE_RR:
         case PI32V2_BFULT_RR:

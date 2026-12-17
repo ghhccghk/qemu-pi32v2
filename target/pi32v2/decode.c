@@ -1385,6 +1385,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BNE_RR:
     case PI32V2_BGE_RR:
     case PI32V2_BLT_RR:
+    case PI32V2_BFUGE_RR:
     case PI32V2_BFLT_RR:
     case PI32V2_BFGE_RR:
     case PI32V2_BFULT_RR:
@@ -1397,7 +1398,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BGTS_RR:
     case PI32V2_BGT_RR:
         if (encoding->length == 6) {
-            if (insn.op == PI32V2_BFLT_RR) {
+            if (first == 0xff42 && (words[1] & 0xff) == 0x80) {
+                insn.op = PI32V2_BFUGE_RR;
+            } else if (insn.op == PI32V2_BFLT_RR) {
                 unsigned form = words[1] & 0xff;
 
                 if (form != 0 && form != 0x80) {
@@ -1430,8 +1433,10 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.imm = signed_field(words[2], 16) * 2;
             break;
         }
-        if (insn.op == PI32V2_BLES_RR && (words[1] & 0x0e00) == 0x0800) {
+        if ((words[1] & 0x0e00) == 0x0800 && insn.op == PI32V2_BLES_RR) {
             insn.op = PI32V2_BFULE_RR;
+        } else if ((words[1] & 0x0e00) == 0x0800 && insn.op == PI32V2_BGE_RR) {
+            insn.op = PI32V2_BFUGE_RR;
         } else if (words[1] &
                    (insn.op == PI32V2_BEQ_RR ? 0x0e00 : 0x0800)) {
             insn.op = PI32V2_ILLEGAL;
