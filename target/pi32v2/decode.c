@@ -1695,7 +1695,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_INSERT_LD_BU_PAR:
     case PI32V2_INSERT_LD_W_PAR:
     case PI32V2_INSERT_ST_W_PAR:
-        if ((words[2] & 0xe088) == 0x6000) {
+        if ((words[2] & 0xe088) == 0x6000 ||
+            (words[2] & 0xe0d0) == 0x2000) {
             insn.op = PI32V2_INSERT_LD_W_PAR;
         } else if ((words[2] & 0xe088) == 0x6080) {
             insn.op = PI32V2_INSERT_ST_W_PAR;

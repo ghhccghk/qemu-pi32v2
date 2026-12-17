@@ -929,14 +929,15 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             TCGv_i32 addr;
 
             mem = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
-            addr = gen_address(mem);
+            addr = mem.op == PI32V2_LD_W_SP ?
+                   gen_stack_address(mem.imm) : gen_address(mem);
             if (mem.op == PI32V2_ST_W) {
                 /* Store with the original base and data before INSERT. */
                 tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
             } else {
                 loaded = tcg_temp_new_i32();
                 tcg_gen_qemu_ld_i32(loaded, addr, 0,
-                                    mem.op == PI32V2_LD_W ? MO_LEUL : MO_UB);
+                                    mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
             }
         }
         if (width) {
