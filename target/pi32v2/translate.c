@@ -1020,6 +1020,23 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_HS_POST:
         gen_load_post(insn, MO_LESW);
         break;
+    case PI32V2_LD_HU_POST_REG:
+    case PI32V2_LD_HS_POST_REG: {
+        TCGv_i32 base = regs[insn.rs];
+        TCGv_i32 dest = regs[insn.rd];
+        TCGv_i32 updated = NULL;
+
+        if (insn.rd != insn.rs) {
+            updated = tcg_temp_new_i32();
+            tcg_gen_add_i32(updated, base, regs[insn.extra]);
+        }
+        tcg_gen_qemu_ld_i32(dest, base, 0,
+                            insn.op == PI32V2_LD_HS_POST_REG ? MO_LESW : MO_LEUW);
+        if (updated) {
+            tcg_gen_mov_i32(base, updated);
+        }
+        break;
+    }
     case PI32V2_LD_W_POST:
         gen_load_post(insn, MO_LEUL);
         break;
@@ -1189,9 +1206,17 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_ST_H_POST_REG:
-        tcg_gen_qemu_st_i32(regs[insn.rd], regs[insn.rs], 0, MO_LEUW);
+    case PI32V2_ST_H_HI_POST_REG: {
+        TCGv_i32 value = regs[insn.rd];
+
+        if (insn.op == PI32V2_ST_H_HI_POST_REG) {
+            value = tcg_temp_new_i32();
+            tcg_gen_shri_i32(value, regs[insn.rd], 16);
+        }
+        tcg_gen_qemu_st_i32(value, regs[insn.rs], 0, MO_LEUW);
         tcg_gen_add_i32(regs[insn.rs], regs[insn.rs], regs[insn.extra]);
         break;
+    }
     case PI32V2_ST_W_SP:
     case PI32V2_ST_B_SP:
     case PI32V2_ST_H_SP:

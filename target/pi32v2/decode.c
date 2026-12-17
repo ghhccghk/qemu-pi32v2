@@ -1690,8 +1690,23 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.imm = signed_field(low, 5);
         }
         break;
+    case PI32V2_LD_HU_POST_REG:
+    case PI32V2_LD_HS_POST_REG:
+    case PI32V2_ST_H_HI_POST_REG:
     case PI32V2_ST_H_POST_REG:
-        if ((words[1] & 15) != 1) {
+        switch (words[1] & 15) {
+        case 0:
+            insn.op = PI32V2_LD_HU_POST_REG;
+            break;
+        case 1:
+            break;
+        case 2:
+            insn.op = PI32V2_LD_HS_POST_REG;
+            break;
+        case 3:
+            insn.op = PI32V2_ST_H_HI_POST_REG;
+            break;
+        default:
             insn.op = PI32V2_ILLEGAL;
             return insn;
         }
