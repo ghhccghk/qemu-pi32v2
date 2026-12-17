@@ -1445,6 +1445,14 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_ori_i32(regs[insn.rd], regs[insn.rs], insn.imm);
         goto set_nz;
     }
+    case PI32V2_XOR_IMM_ST_W_SP_PAR: {
+        PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
+
+        tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm), 0,
+                            MO_LEUL);
+        tcg_gen_xori_i32(regs[insn.rd], regs[insn.rs], insn.imm);
+        goto set_nz;
+    }
     case PI32V2_DIV_S_RRR:
     case PI32V2_DIV_U_RRR:
     case PI32V2_DIV_S_LD_SP_PAR:
