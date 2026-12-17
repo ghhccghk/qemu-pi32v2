@@ -427,6 +427,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IF_GE_RR:
     case PI32V2_IFF_UGE_RR:
     case PI32V2_IFF_ULE_RR:
+    case PI32V2_IFF_EQ_RR:
+    case PI32V2_IFF_UNE_RR:
     case PI32V2_IFS_GE_RR:
     case PI32V2_IFS_LT_RR:
     case PI32V2_IFS_GT_RR:
@@ -479,14 +481,30 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         if (remaining) {
             goto unsupported;
         }
-        if (insn.op == PI32V2_IFF_UGE_RR || insn.op == PI32V2_IFF_ULE_RR) {
-            PI32V2Opcode inverse = insn.op == PI32V2_IFF_UGE_RR ?
-                                   PI32V2_BFLT_RR : PI32V2_BFGT_RR;
+        if (insn.op == PI32V2_IFF_UGE_RR || insn.op == PI32V2_IFF_ULE_RR ||
+            insn.op == PI32V2_IFF_EQ_RR || insn.op == PI32V2_IFF_UNE_RR) {
+            PI32V2Opcode predicate;
 
-            /* Invert the ordered comparison to include unordered operands. */
+            switch (insn.op) {
+            case PI32V2_IFF_UGE_RR:
+                predicate = PI32V2_BFUGE_RR;
+                break;
+            case PI32V2_IFF_ULE_RR:
+                predicate = PI32V2_BFULE_RR;
+                break;
+            case PI32V2_IFF_EQ_RR:
+                predicate = PI32V2_BFEQ_RR;
+                break;
+            case PI32V2_IFF_UNE_RR:
+                predicate = PI32V2_BFUNE_RR;
+                break;
+            default:
+                g_assert_not_reached();
+            }
             value = tcg_temp_new_i32();
-            gen_helper_pi32v2_fp32_branch(value, tcg_constant_i32(inverse),
+            gen_helper_pi32v2_fp32_branch(value, tcg_constant_i32(predicate),
                                          regs[insn.rs], regs[insn.rd]);
+            cond = TCG_COND_NE;
         } else if (insn.op == PI32V2_IF_GE_RR || insn.op == PI32V2_IFS_GE_RR ||
             insn.op == PI32V2_IF_LT_RR || insn.op == PI32V2_IFS_GT_RR ||
             insn.op == PI32V2_IF_GT_RR || insn.op == PI32V2_IF_NE_RR ||

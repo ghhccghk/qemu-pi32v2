@@ -686,12 +686,28 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_IF_NE_RR:
     case PI32V2_IF_EQ_RR:
         if (words[1] & 0x80) {
-            if (!(words[1] & 0x7f) && insn.op == PI32V2_IF_GE_RR) {
-                insn.op = PI32V2_IFF_UGE_RR;
-            } else if (!(words[1] & 0x7f) && insn.op == PI32V2_IFS_LE_RR) {
-                insn.op = PI32V2_IFF_ULE_RR;
-            } else {
+            if (words[1] & 0x7f) {
                 insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            switch (insn.op) {
+            case PI32V2_IF_GE_RR:
+                insn.op = PI32V2_IFF_UGE_RR;
+                break;
+            case PI32V2_IFS_LE_RR:
+                insn.op = PI32V2_IFF_ULE_RR;
+                break;
+            case PI32V2_IF_EQ_RR:
+                insn.op = PI32V2_IFF_EQ_RR;
+                break;
+            case PI32V2_IF_NE_RR:
+                insn.op = PI32V2_IFF_UNE_RR;
+                break;
+            default:
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            if (insn.op == PI32V2_ILLEGAL) {
                 break;
             }
         }
@@ -2179,6 +2195,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_SUB_RRR_ST_W_PAR:
     case PI32V2_IFF_UGE_RR:
     case PI32V2_IFF_ULE_RR:
+    case PI32V2_IFF_EQ_RR:
+    case PI32V2_IFF_UNE_RR:
     case PI32V2_ADD_RRR_ST_W_PAR:
     case PI32V2_AND_IMM_LD_W_PAR:
     case PI32V2_OR_IMM_LD_BU_PAR:
