@@ -1015,6 +1015,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         }
         if (!(((words[1] & 0xff80) == 0x0500 &&
                (words[2] & 0xff80) == 0x0580) ||
+              ((words[1] & 0xff80) == 0x0600 &&
+               (words[2] & 0xff80) == 0x0680) ||
               ((words[1] & 0xff80) == 0x0700 &&
                (words[2] & 0xff80) == 0x0780))) {
             insn.op = PI32V2_ILLEGAL;

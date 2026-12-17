@@ -1054,7 +1054,21 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             (PI32V2Insn){ .rd = insn.rd, .rs = insn.rs,
                           .imm = (int16_t)(insn.extra >> 16) };
         TCGv_i32 base = regs[store.rs];
-        MemOp size = load.op == PI32V2_LD_BU_POST ? MO_UB : MO_LEUL;
+        MemOp size;
+
+        switch (load.op) {
+        case PI32V2_LD_BU_POST:
+            size = MO_UB;
+            break;
+        case PI32V2_LD_HU_POST:
+            size = MO_LEUW;
+            break;
+        case PI32V2_LD_W_POST:
+            size = MO_LEUL;
+            break;
+        default:
+            g_assert_not_reached();
+        }
 
         for (unsigned i = 0; i < insn.imm; i++) {
             gen_load_post(load, size);
