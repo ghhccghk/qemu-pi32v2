@@ -175,6 +175,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xe1b0, PI32V2_UEXTRA, 4 },
     { 0xfff0, 0xf1b0, PI32V2_UEXTRA_LD_BU_POST_PAR, 6 },
     { 0xffff, 0xedd8, PI32V2_LD_HU_INDEX, 4 },
+    { 0xffff, 0xeddc, PI32V2_ST_H_PRE_REG, 4 },
     { 0xffff, 0xedde, PI32V2_ST_H_POST_REG, 4 },
     { 0xffe0, 0xe160, PI32V2_AND_IMM, 4 },
     { 0xe0f8, 0x20b8, PI32V2_AND_IMM, 2 },
@@ -1771,6 +1772,15 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         } else {
             insn.imm = signed_field(low, 5);
         }
+        break;
+    case PI32V2_ST_H_PRE_REG:
+        if ((words[1] & 15) != 1) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
+        insn.rd = words[1] >> 12;
+        insn.rs = (words[1] >> 4) & 15;
+        insn.extra = (words[1] >> 8) & 15;
         break;
     case PI32V2_LD_HU_POST_REG:
     case PI32V2_LD_HS_POST_REG:
