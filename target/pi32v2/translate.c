@@ -1256,6 +1256,20 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                             0, op);
         break;
     }
+    case PI32V2_ST_D_POST: {
+        TCGv_i64 pair = tcg_temp_new_i64();
+        TCGv_i32 base = regs[insn.rs];
+        TCGv_i32 next = tcg_temp_new_i32();
+
+        tcg_gen_addi_i32(next, base, insn.imm);
+        /* The high source word sees writeback when it aliases the base. */
+        tcg_gen_concat_i32_i64(pair, regs[insn.rd],
+                               insn.rs == insn.rd + 1 ? next
+                                                      : regs[insn.rd + 1]);
+        tcg_gen_qemu_st_i64(pair, base, 0, MO_LEUQ);
+        tcg_gen_mov_i32(base, next);
+        break;
+    }
     case PI32V2_LD_D:
     case PI32V2_LD_D_SP:
     case PI32V2_ST_D:

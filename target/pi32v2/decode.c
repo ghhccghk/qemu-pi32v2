@@ -56,6 +56,7 @@ static const struct PI32V2Encoding {
     { 0xfffc, 0xed54, PI32V2_LD_HS, 4 },
     { 0xfffc, 0xed58, PI32V2_LD_HU_PRE, 4 },
     { 0xfff8, 0xec50, PI32V2_LD_D, 4 },
+    { 0xfff8, 0xec58, PI32V2_ST_D_POST, 4 },
     { 0xe0c0, 0x2040, PI32V2_LI_U32, 2 },
     { 0xe0f8, 0x2010, PI32V2_LI_U32, 2 },
     { 0xfff8, 0x14c0, PI32V2_LI_U32, 2 },
@@ -1798,17 +1799,28 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rs = mid;
         insn.imm = signed_field(low, 5) * 2;
         break;
+    case PI32V2_ST_D_POST:
     case PI32V2_LD_D:
+        if (insn.op == PI32V2_ST_D_POST && (words[1] & 0x1003) != 1) {
+            insn.op = PI32V2_ILLEGAL;
+            break;
+        }
         if (words[1] & 2) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
-        insn.op = (words[1] & 1) ? PI32V2_ST_D : PI32V2_LD_D;
+        if (insn.op != PI32V2_ST_D_POST) {
+            insn.op = (words[1] & 1) ? PI32V2_ST_D : PI32V2_LD_D;
+        }
         insn.rd = (words[1] >> 12) & 14;
         insn.rs = (words[1] >> 4) & 15;
         insn.imm = signed_field(((first & 7) << 6) |
                                 ((words[1] >> 6) & 0x3c) |
                                 ((words[1] >> 2) & 3), 9) * 4;
+        /* The store with the base as the low source word is unverified. */
+        if (insn.op == PI32V2_ST_D_POST && insn.rd == insn.rs) {
+            insn.op = PI32V2_ILLEGAL;
+        }
         break;
     case PI32V2_LD_W:
     case PI32V2_ST_W:
