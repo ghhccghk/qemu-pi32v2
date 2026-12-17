@@ -1,21 +1,30 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "hw/i2c/bitbang_i2c.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "system/reset.h"
 #include "wl83-gpio.h"
+
+typedef struct WL83GPIOIICBus {
+    bitbang_i2c_interface bitbang;
+    hwaddr port;
+    uint32_t scl, sda;
+} WL83GPIOIICBus;
 
 typedef struct WL83GPIORegister {
     MemoryRegion iomem;
     uint32_t words[12];
     qemu_irq flash_cs;
     uint32_t cs_mask;
+    WL83GPIOIICBus *iic;
 } WL83GPIORegister;
 
 typedef struct WL83GPIOInput {
     MemoryRegion iomem;
     uint32_t levels;
+    WL83GPIOIICBus *iic;
 } WL83GPIOInput;
 
 #define WL83_GP_ICH_COUNT 12
@@ -23,7 +32,8 @@ typedef struct WL83GPIOInput {
 #define WL83_GP_ICH0 0x00fc6c00
 
 struct WL83GPIOInputs {
-    WL83GPIOInput porta, portc;
+    WL83GPIOInput porta, portb, portc;
+    WL83GPIOIICBus iic;
     MemoryRegion pfi_iomem, iomc_iomem;
     qemu_irq timer5_cap;
     uint32_t pfi[WL83_GP_ICH_COUNT];
@@ -33,8 +43,19 @@ struct WL83GPIOInputs {
 static uint64_t wl83_gpio_input_read(void *opaque, hwaddr addr, unsigned size)
 {
     WL83GPIOInput *input = opaque;
+    WL83GPIOIICBus *iic = input->iic;
+    uint32_t levels = input->levels;
 
-    return input->levels;
+    if (iic) {
+        levels &= ~(iic->scl | iic->sda);
+        if (iic->bitbang.last_clock) {
+            levels |= iic->scl;
+        }
+        if (iic->bitbang.last_data && iic->bitbang.device_out) {
+            levels |= iic->sda;
+        }
+    }
+    return levels;
 }
 
 static bool wl83_gpio_input_accepts(void *opaque, hwaddr addr, unsigned size,
@@ -95,7 +116,8 @@ static void wl83_gpio_route_reset(void *opaque)
 }
 
 WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
-                                    uint32_t porta, uint32_t portc)
+                                     uint32_t porta, uint32_t portc,
+                                     DeviceState *iic, WL83GPIOIIC gpio_iic)
 {
     WL83GPIOInputs *s = g_new0(WL83GPIOInputs, 1);
     MemoryRegion *memory = get_system_memory();
@@ -109,10 +131,30 @@ WL83GPIOInputs *wl83_gpio_inputs_init(qemu_irq timer5_cap, bool configured,
     memory_region_add_subregion(memory, WL83_ICH_IOMC1, &s->iomc_iomem);
     qemu_register_reset(wl83_gpio_route_reset, s);
 
-    if (configured) {
+    if (configured || gpio_iic == WL83_GPIO_IIC_PA06_PA07) {
         wl83_gpio_input_init(&s->porta, 0x00fc7100, "wl83-porta.in", porta);
+    }
+    if (configured) {
         wl83_gpio_input_init(&s->portc, 0x00fc7300, "wl83-portc.in", portc);
     }
+    switch (gpio_iic) {
+    case WL83_GPIO_IIC_PA06_PA07:
+        s->iic.port = 0x00fc7100;
+        s->iic.scl = BIT(6);
+        s->iic.sda = BIT(7);
+        s->porta.iic = &s->iic;
+        break;
+    case WL83_GPIO_IIC_PB04_PB02:
+        wl83_gpio_input_init(&s->portb, 0x00fc7200, "wl83-portb.in", 0);
+        s->iic.port = 0x00fc7200;
+        s->iic.scl = BIT(4);
+        s->iic.sda = BIT(2);
+        s->portb.iic = &s->iic;
+        break;
+    case WL83_GPIO_IIC_OFF:
+        return s;
+    }
+    bitbang_i2c_init(&s->iic.bitbang, i2c_init_bus(iic, "wl83-gpio-iic"));
     return s;
 }
 
@@ -141,6 +183,24 @@ static uint64_t wl83_gpio_read(void *opaque, hwaddr addr, unsigned size)
     return reg->words[addr / sizeof(uint32_t)];
 }
 
+static void wl83_gpio_iic_update(WL83GPIOIICBus *iic, uint32_t levels)
+{
+    bitbang_i2c_interface *bb = &iic->bitbang;
+    int scl = !!(levels & iic->scl);
+    int sda = !!(levels & iic->sda);
+
+    /* Apply a falling clock before data, and a rising clock after data. */
+    if (!scl && bb->last_clock) {
+        bitbang_i2c_set(bb, BITBANG_I2C_SCL, 0);
+    }
+    if (sda != bb->last_data) {
+        bitbang_i2c_set(bb, BITBANG_I2C_SDA, sda);
+    }
+    if (scl && !bb->last_clock) {
+        bitbang_i2c_set(bb, BITBANG_I2C_SCL, 1);
+    }
+}
+
 static void wl83_gpio_write(void *opaque, hwaddr addr, uint64_t value,
                             unsigned size)
 {
@@ -151,6 +211,10 @@ static void wl83_gpio_write(void *opaque, hwaddr addr, uint64_t value,
         /* DIR is clear when the corresponding OUT bit drives CS. */
         qemu_set_irq(reg->flash_cs,
                      !!((reg->words[0] | reg->words[1]) & reg->cs_mask));
+    }
+    if (reg->iic && addr <= 4) {
+        /* A pin configured as an input is released to the bus pull-up. */
+        wl83_gpio_iic_update(reg->iic, reg->words[0] | reg->words[1]);
     }
 }
 
@@ -168,10 +232,20 @@ static void wl83_gpio_reset(void *opaque)
 
     memset(reg->words, 0, sizeof(reg->words));
     qemu_irq_raise(reg->flash_cs);
+    if (reg->iic) {
+        bitbang_i2c_interface *bb = &reg->iic->bitbang;
+        I2CBus *bus = bb->bus;
+
+        i2c_end_transfer(bus);
+        *bb = (bitbang_i2c_interface) { .current_addr = -1 };
+        bitbang_i2c_init(bb, bus);
+        /* Release both pins on the opt-in bus. */
+        reg->words[1] = reg->iic->scl | reg->iic->sda;
+    }
 }
 
-void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, unsigned spi1_cs_pin,
-                    bool spi2_enabled)
+void wl83_gpio_init(WL83GPIOInputs *inputs, qemu_irq flash_cs, qemu_irq spi1_cs,
+                    unsigned spi1_cs_pin, bool spi2_enabled)
 {
     static const struct {
         hwaddr address;
@@ -231,6 +305,9 @@ void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, unsigned spi1_cs_pin,
         } else if (registers[i].address == 0x00fc7104) {
             reg->flash_cs = spi1_cs;
             reg->cs_mask = BIT(spi1_cs_pin);
+        }
+        if (registers[i].address == inputs->iic.port + 4) {
+            reg->iic = &inputs->iic;
         }
         memory_region_init_io(&reg->iomem, NULL, &wl83_gpio_ops, reg,
                               registers[i].name, registers[i].size);

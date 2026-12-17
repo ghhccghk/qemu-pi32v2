@@ -118,6 +118,7 @@ struct WL83ELFMachineState {
     bool adc_pd00_configured;
     bool gpio_inputs_configured;
     WL83GPIOInputs *gpio_inputs;
+    WL83GPIOIIC gpio_iic;
     uint32_t gpio_porta;
     uint32_t gpio_portc;
     WL83HandoffRegister nsc_ns[2];
@@ -537,6 +538,7 @@ static void wl83_elf_init(MachineState *machine)
     uint32_t nor_entry = 0;
     ssize_t size;
     qemu_irq spi1_cs = NULL;
+    DeviceState *iic;
 
     if (s->boot_nor && (path || s->xip_entry)) {
         error_report("wl83-elf: boot-nor conflicts with -kernel and xip-entry");
@@ -721,7 +723,7 @@ static void wl83_elf_init(MachineState *machine)
         wl83_sdram_protection_storage_init();
     }
     wl83_can_init(boot->cpu, s->canbus);
-    wl83_iic_init();
+    iic = wl83_iic_init();
     wl83_ledc_init(boot->cpu, wl83_elf_regions[WL83_VIDEO].base,
                    wl83_elf_regions[WL83_VIDEO].size);
     s->adc_irq_cpu = boot->cpu;
@@ -756,11 +758,12 @@ static void wl83_elf_init(MachineState *machine)
         }
         wl83_spi2_init(s->secondary, peer);
     }
-    wl83_gpio_init(wl83_spitz_init(&s->nor_flash), spi1_cs,
-                   s->spi1_peer ? 0 : 1, s->spi2_peer != NULL);
     s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
                                           s->gpio_inputs_configured,
-                                          s->gpio_porta, s->gpio_portc);
+                                          s->gpio_porta, s->gpio_portc,
+                                          iic, s->gpio_iic);
+    wl83_gpio_init(s->gpio_inputs, wl83_spitz_init(&s->nor_flash), spi1_cs,
+                   s->spi1_peer ? 0 : 1, s->spi2_peer != NULL);
     if (s->nor_mapping.raw_size) {
         /* SDK writes use SPITZ; the no-decode window reads the same array. */
         memory_region_init_io(&s->nor_raw, OBJECT(s), &wl83_nor_raw_ops, s,
@@ -918,6 +921,36 @@ static void wl83_elf_set_gpio_inputs(Object *obj, const char *value,
     if (s->gpio_inputs) {
         wl83_gpio_inputs_set(s->gpio_inputs, porta, portc);
     }
+}
+
+static const char * const wl83_gpio_iic_routes[] = {
+    [WL83_GPIO_IIC_OFF] = "off",
+    [WL83_GPIO_IIC_PA06_PA07] = "pa06-pa07",
+    [WL83_GPIO_IIC_PB04_PB02] = "pb04-pb02",
+};
+
+static char *wl83_elf_get_gpio_iic(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    return g_strdup(wl83_gpio_iic_routes[s->gpio_iic]);
+}
+
+static void wl83_elf_set_gpio_iic(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure gpio-iic at startup");
+        return;
+    }
+    for (size_t i = 0; i < ARRAY_SIZE(wl83_gpio_iic_routes); i++) {
+        if (g_str_equal(value, wl83_gpio_iic_routes[i])) {
+            s->gpio_iic = i;
+            return;
+        }
+    }
+    error_setg(errp, "gpio-iic must be off, pa06-pa07 or pb04-pb02");
 }
 
 static char *wl83_elf_get_boot_handoff(Object *obj, Error **errp)
@@ -1112,6 +1145,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_gpio_inputs);
     object_class_property_set_description(oc, "gpio-inputs",
         "External test levels for PORTA.IN and PORTC.IN (PORTA:PORTC or unset)");
+    object_class_property_add_str(oc, "gpio-iic", wl83_elf_get_gpio_iic,
+                                  wl83_elf_set_gpio_iic);
+    object_class_property_set_description(oc, "gpio-iic",
+        "GPIO I2C SCL/SDA route (off, pa06-pa07 or pb04-pb02)");
     object_class_property_add_str(oc, "boot-handoff",
                                   wl83_elf_get_boot_handoff,
                                   wl83_elf_set_boot_handoff);

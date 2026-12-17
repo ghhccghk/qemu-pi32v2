@@ -380,9 +380,9 @@ static void wl83_iic_instance_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
 }
 
-void wl83_iic_init(void)
+DeviceState *wl83_iic_init(void)
 {
-    sysbus_create_simple(TYPE_WL83_IIC, IIC_BASE, NULL);
+    return sysbus_create_simple(TYPE_WL83_IIC, IIC_BASE, NULL);
 }
 
 static void wl83_iic_class_init(ObjectClass *oc, const void *data)
