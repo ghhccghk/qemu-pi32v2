@@ -1383,6 +1383,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_BEQ_RR:
     case PI32V2_BNE_RR:
+    case PI32V2_BFEQ_RR:
+    case PI32V2_BFUNE_RR:
     case PI32V2_BGE_RR:
     case PI32V2_BLT_RR:
     case PI32V2_BFUGE_RR:
@@ -1398,8 +1400,13 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BGTS_RR:
     case PI32V2_BGT_RR:
         if (encoding->length == 6) {
-            if (first == 0xff42 && (words[1] & 0xff) == 0x80) {
-                insn.op = PI32V2_BFUGE_RR;
+            if (first >= 0xff40 && first <= 0xff42 &&
+                (words[1] & 0xff) == 0x80) {
+                static const PI32V2Opcode float_ops[] = {
+                    PI32V2_BFEQ_RR, PI32V2_BFUNE_RR, PI32V2_BFUGE_RR,
+                };
+
+                insn.op = float_ops[first - 0xff40];
             } else if (insn.op == PI32V2_BFLT_RR) {
                 unsigned form = words[1] & 0xff;
 
@@ -1433,12 +1440,28 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.imm = signed_field(words[2], 16) * 2;
             break;
         }
-        if ((words[1] & 0x0e00) == 0x0800 && insn.op == PI32V2_BLES_RR) {
-            insn.op = PI32V2_BFULE_RR;
-        } else if ((words[1] & 0x0e00) == 0x0800 && insn.op == PI32V2_BGE_RR) {
-            insn.op = PI32V2_BFUGE_RR;
-        } else if (words[1] &
-                   (insn.op == PI32V2_BEQ_RR ? 0x0e00 : 0x0800)) {
+        if ((words[1] & 0x0e00) == 0x0800) {
+            switch (insn.op) {
+            case PI32V2_BEQ_RR:
+                insn.op = PI32V2_BFEQ_RR;
+                break;
+            case PI32V2_BNE_RR:
+                insn.op = PI32V2_BFUNE_RR;
+                break;
+            case PI32V2_BGE_RR:
+                insn.op = PI32V2_BFUGE_RR;
+                break;
+            case PI32V2_BLES_RR:
+                insn.op = PI32V2_BFULE_RR;
+                break;
+            default:
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            if (insn.op == PI32V2_ILLEGAL) {
+                break;
+            }
+        } else if (words[1] & (insn.op == PI32V2_BEQ_RR ? 0x0e00 : 0x0800)) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }

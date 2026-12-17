@@ -171,6 +171,10 @@ uint32_t HELPER(pi32v2_fp32_branch)(uint32_t op, uint32_t left,
     FloatRelation relation = float32_compare_quiet(left, right, &status);
 
     switch (op) {
+    case PI32V2_BFEQ_RR:
+        return relation == float_relation_equal;
+    case PI32V2_BFUNE_RR:
+        return relation != float_relation_equal;
     case PI32V2_BFLT_RR:
         return relation == float_relation_less;
     case PI32V2_BFUGE_RR:
