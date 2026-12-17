@@ -1227,10 +1227,15 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_W_SP:
     case PI32V2_LD_BU_SP:
     case PI32V2_LD_HU_SP:
+    case PI32V2_LD_HS_SP: {
+        MemOp op = insn.op == PI32V2_LD_BU_SP ? MO_UB :
+                   insn.op == PI32V2_LD_HU_SP ? MO_LEUW :
+                   insn.op == PI32V2_LD_HS_SP ? MO_LESW : MO_LEUL;
+
         tcg_gen_qemu_ld_i32(regs[insn.rd], gen_stack_address(insn.imm),
-                            0, insn.op == PI32V2_LD_BU_SP ? MO_UB :
-                               insn.op == PI32V2_LD_HU_SP ? MO_LEUW : MO_LEUL);
+                            0, op);
         break;
+    }
     case PI32V2_LD_D:
     case PI32V2_LD_D_SP:
     case PI32V2_ST_D:
