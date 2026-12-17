@@ -701,7 +701,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.extra = words[1] >> 12;
         break;
     case PI32V2_MUL_LD_W_PAR:
-        if ((words[1] & 0xe088) != 0x6000) {
+        if ((words[1] & 0xe088) != 0x6000 &&
+            (words[1] & 0xe0d0) != 0x2000) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
