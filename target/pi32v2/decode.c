@@ -204,7 +204,7 @@ static const struct PI32V2Encoding {
     { 0xff88, 0x1700, PI32V2_EXT_B_U, 2 },
     { 0xff88, 0x1708, PI32V2_EXT_B_S, 2 },
     { 0xff88, 0xd700, PI32V2_EXT_B_U_ST_SP_PAR, 4 },
-    { 0xff88, 0xd708, PI32V2_EXT_B_S_ST_B_PAR, 4 },
+    { 0xff88, 0xd708, PI32V2_EXT_B_S_ST_PAR, 4 },
     { 0xff88, 0xd780, PI32V2_EXT_L_U_ST_SP_PAR, 4 },
     { 0xff88, 0xd788, PI32V2_EXT_L_S_LD_W_SP_PAR, 4 },
     { 0xff88, 0xd900, PI32V2_OR_RR_ST_SP_PAR, 4 },
@@ -1167,8 +1167,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rd = first & 7;
         insn.rs = mid;
         break;
-    case PI32V2_EXT_B_S_ST_B_PAR:
-        if ((words[1] & 0xe088) != 0x4088) {
+    case PI32V2_EXT_B_S_ST_PAR:
+        if ((words[1] & 0xe088) != 0x4088 &&
+            (words[1] & 0xe0d0) != 0x2080) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
