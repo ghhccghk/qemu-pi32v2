@@ -1480,7 +1480,21 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.extra = words[1] >> 12;
         break;
     case PI32V2_MOV_ST_W_PAR:
-        if ((words[1] & 0xe0d0) == 0x2000) {
+        if ((words[1] & 0xff80) == 0x0500) {
+            unsigned move_dst = first & 15;
+            unsigned move_src = (first >> 4) & 15;
+            unsigned load_dst = words[1] & 7;
+            unsigned load_base = (words[1] >> 4) & 7;
+
+            /* Limit this form to independent operations. */
+            if (load_dst == load_base ||
+                move_dst == load_dst || move_dst == load_base ||
+                move_src == load_dst || move_src == load_base) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            insn.op = PI32V2_MOV_LD_PAR;
+        } else if ((words[1] & 0xe0d0) == 0x2000) {
             insn.op = PI32V2_MOV_LD_PAR;
         } else if ((words[1] & 0xff80) == 0x0780) {
             insn.op = PI32V2_MOV_ST_B_PAR;

@@ -537,14 +537,20 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_ZERO_LD_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 moved = tcg_temp_new_i32();
+        bool post = load.op == PI32V2_LD_W_POST;
+        TCGv_i32 addr = load.op == PI32V2_LD_W_SP ?
+                        gen_stack_address(load.imm) :
+                        post ? regs[load.rs] : gen_address(load);
         MemOp op = load.op == PI32V2_LD_BU ? MO_UB :
                    load.op == PI32V2_LD_HU ? MO_LEUW : MO_LEUL;
 
         /* Both operations read old registers, then the move wins a tie. */
         tcg_gen_mov_i32(moved, insn.op == PI32V2_ZERO_LD_PAR ?
                         tcg_constant_i32(0) : regs[insn.rs]);
-        tcg_gen_qemu_ld_i32(regs[load.rd], load.op == PI32V2_LD_W_SP ?
-                            gen_stack_address(load.imm) : gen_address(load), 0, op);
+        tcg_gen_qemu_ld_i32(regs[load.rd], addr, 0, op);
+        if (post) {
+            tcg_gen_addi_i32(addr, addr, load.imm);
+        }
         tcg_gen_mov_i32(regs[insn.rd], moved);
         break;
     }
