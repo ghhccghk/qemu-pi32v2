@@ -29,6 +29,7 @@
 #include "wl83-iic.h"
 #include "wl83-ledc.h"
 #include "wl83-p33.h"
+#include "wl83-pwm.h"
 #include "wl83-spitz.h"
 #include "wl83-spi1.h"
 #include "wl83-spi2.h"
@@ -129,6 +130,7 @@ struct WL83ELFMachineState {
     uint64_t xip_size;
     bool boot_nor;
     bool nor_tail;
+    bool mcpwm_storage;
     bool spi1_flash;
     bool spi1_peer_no_cs;
     char *spi1_peer;
@@ -711,6 +713,9 @@ static void wl83_elf_init(MachineState *machine)
                           WL83_NSC_NS + WL83_CORE_STRIDE);
     }
     wl83_core_init(boot->cpu);
+    if (s->mcpwm_storage) {
+        wl83_pwm_init();
+    }
     wl83_can_init(boot->cpu, s->canbus);
     wl83_iic_init();
     wl83_ledc_init(boot->cpu, wl83_elf_regions[WL83_VIDEO].base,
@@ -962,6 +967,16 @@ static void wl83_elf_set_nor_tail(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->nor_tail = value;
 }
 
+static bool wl83_elf_get_mcpwm_storage(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->mcpwm_storage;
+}
+
+static void wl83_elf_set_mcpwm_storage(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->mcpwm_storage = value;
+}
+
 static bool wl83_elf_get_spi1_flash(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->spi1_flash;
@@ -1103,6 +1118,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_nor_tail);
     object_class_property_set_description(oc, "nor-tail",
         "Expose the live SDK MTD NOR no-decode tail alongside an ELF kernel");
+    object_class_property_add_bool(oc, "mcpwm-storage",
+                                   wl83_elf_get_mcpwm_storage,
+                                   wl83_elf_set_mcpwm_storage);
+    object_class_property_set_description(oc, "mcpwm-storage",
+        "Trace MCPWM register storage without emulating PWM output");
     object_class_property_add_bool(oc, "spi1-flash", wl83_elf_get_spi1_flash,
                                    wl83_elf_set_spi1_flash);
     object_class_property_set_description(oc, "spi1-flash",
