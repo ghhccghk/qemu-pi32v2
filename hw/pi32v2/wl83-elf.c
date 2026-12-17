@@ -309,21 +309,22 @@ static bool wl83_elf_load_nor_gaps(GArray *ranges, const uint8_t *nor,
 
 static bool wl83_elf_prepare(const char *path, size_t ram_size,
                              size_t xip_limit, const uint32_t *nor_entry,
-                             GBytes *nor_xip, size_t *code_size, Error **errp)
+                             GBytes *nor_xip, GBytes *nor_sdram,
+                             size_t *code_size, Error **errp)
 {
     g_autoptr(GError) map_error = NULL;
     g_autoptr(GMappedFile) file = g_mapped_file_new(path, false, &map_error);
     g_autoptr(GArray) ranges = NULL;
-    const uint8_t *nor = NULL;
+    const uint8_t *nor = NULL, *app = NULL;
     Elf32_Ehdr eh;
     const char *bytes;
-    size_t length;
+    size_t length, app_size = 0;
     uint32_t phoff, entry;
     unsigned phnum;
     const struct WL83ELFRegion sdram = {
         .base = WL83_SDRAM_BASE, .size = ram_size, .executable = true,
     };
-    bool valid_entry = false;
+    bool valid_entry = false, paired_sdram_entry = false;
 
     if (!file) {
         error_setg(errp, "%s", map_error->message);
@@ -332,6 +333,9 @@ static bool wl83_elf_prepare(const char *path, size_t ram_size,
     if (nor_xip) {
         nor = g_bytes_get_data(nor_xip, NULL);
         ranges = g_array_new(false, false, sizeof(WL83ELFXipRange));
+    }
+    if (nor_sdram) {
+        app = g_bytes_get_data(nor_sdram, &app_size);
     }
     length = g_mapped_file_get_length(file);
     bytes = g_mapped_file_get_contents(file);
@@ -351,6 +355,10 @@ static bool wl83_elf_prepare(const char *path, size_t ram_size,
         (entry & 1) || phoff < sizeof(eh) || phoff > length ||
         phnum > (length - phoff) / sizeof(Elf32_Phdr)) {
         goto invalid;
+    }
+    if (nor_entry && entry != *nor_entry) {
+        error_setg(errp, "wl83-elf: ELF entry differs from the SDK NOR entry");
+        return false;
     }
     for (unsigned i = 0; i < phnum; i++) {
         Elf32_Phdr ph;
@@ -412,12 +420,33 @@ static bool wl83_elf_prepare(const char *path, size_t ram_size,
             }
             g_array_append_val(ranges, range);
         }
+        if (app && region == &sdram && addr < (uint64_t)entry + app_size &&
+            end > entry) {
+            if (addr != entry || !(flags & PF_X) || !filesz ||
+                filesz > app_size || paired_sdram_entry ||
+                memcmp(app, bytes + offset, filesz)) {
+                error_setg(errp, "wl83-elf: SDRAM PT_LOAD %u at 0x%x differs "
+                           "from the unpacked SDK NOR", i, addr);
+                return false;
+            }
+            paired_sdram_entry = true;
+            /*
+             * The packed app continues with startup copy sources after
+             * p_filesz. Install both in one ROM entry so ELF zero-fill
+             * cannot overwrite the copy sources on reset.
+             */
+            rom_add_blob("wl83-nor.paired-sdram", app, app_size,
+                         MAX(memsz, app_size), addr,
+                         NULL, NULL, NULL, NULL, true);
+        } else if (app) {
+            rom_add_elf_program(path, file, (char *)bytes + offset, filesz,
+                                memsz, addr, NULL);
+        }
         valid_entry |= (flags & PF_X) && entry >= addr && entry - addr < filesz;
     }
     if (valid_entry) {
-        if (nor_entry && entry != *nor_entry) {
-            error_setg(errp,
-                       "wl83-elf: ELF entry differs from the SDK NOR entry");
+        if (app && !paired_sdram_entry) {
+            error_setg(errp, "wl83-elf: no SDRAM PT_LOAD at the SDK NOR entry");
             return false;
         }
         return !nor || wl83_elf_load_nor_gaps(ranges, nor, xip_limit, errp);
@@ -614,6 +643,7 @@ static void wl83_elf_init(MachineState *machine)
     const char *path = machine->kernel_filename;
     WL83ELFBoot *boot = g_new0(WL83ELFBoot, 1);
     g_autoptr(GBytes) nor_xip = NULL;
+    g_autoptr(GBytes) nor_sdram = NULL;
     size_t code_size = wl83_elf_regions[WL83_CODE].size;
     size_t xip_limit = WL83_XIP_MAX_SIZE;
     uint32_t nor_entry = 0;
@@ -672,6 +702,7 @@ static void wl83_elf_init(MachineState *machine)
         nor_entry = wl83_nor_prepare(&s->nor_mapping, s->boot_nor,
                                      WL83_SDRAM_BASE, machine->ram_size,
                                      s->nor_fill_xip ? &nor_xip : NULL,
+                                     s->nor_fill_xip ? &nor_sdram : NULL,
                                      &error_fatal);
         code_size = MAX(code_size, ROUND_UP(s->nor_mapping.xip_size,
                                            TARGET_PAGE_SIZE));
@@ -682,7 +713,7 @@ static void wl83_elf_init(MachineState *machine)
     if (!s->boot_nor && !s->xip_entry) {
         if (!wl83_elf_prepare(path, machine->ram_size, xip_limit,
                               s->nor_tail ? &nor_entry : NULL,
-                              nor_xip, &code_size, &error_fatal)) {
+                              nor_xip, nor_sdram, &code_size, &error_fatal)) {
             return;
         }
         code_size = MAX(code_size, ROUND_UP(s->xip_size, TARGET_PAGE_SIZE));
@@ -730,7 +761,7 @@ static void wl83_elf_init(MachineState *machine)
             exit(EXIT_FAILURE);
         }
         boot->entry = s->xip_entry;
-    } else if (!s->boot_nor) {
+    } else if (!s->boot_nor && !nor_sdram) {
         size = load_elf(path, NULL, NULL, NULL, &boot->entry, NULL, NULL, NULL,
                         ELFDATA2LSB, WL83_ELF_EMACHINE, 0, 0);
         if (size <= 0) {
@@ -1357,7 +1388,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_get_nor_fill_xip,
                                    wl83_elf_set_nor_fill_xip);
     object_class_property_set_description(oc, "nor-fill-xip",
-        "Verify ELF XIP segments and fill the gaps from the paired SDK MTD NOR");
+        "Verify ELF data and fill XIP and SDRAM from the paired SDK MTD NOR");
     object_class_property_add_bool(oc, "mcpwm-storage",
                                    wl83_elf_get_mcpwm_storage,
                                    wl83_elf_set_mcpwm_storage);

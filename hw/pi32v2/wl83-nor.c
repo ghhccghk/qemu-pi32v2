@@ -123,9 +123,9 @@ static bool wl83_lz4_decode(const uint8_t *src, size_t src_size,
     return false;
 }
 
-static bool wl83_nor_load_sdram(const uint8_t *app, size_t app_size,
-                                uint32_t entry, uint32_t sdram_base,
-                                uint64_t sdram_size, Error **errp)
+static GBytes *wl83_nor_unpack_sdram(const uint8_t *app, size_t app_size,
+                                      uint32_t entry, uint32_t sdram_base,
+                                      uint64_t sdram_size, Error **errp)
 {
     g_autofree uint8_t *plain = NULL;
     uint32_t size, offset;
@@ -134,33 +134,32 @@ static bool wl83_nor_load_sdram(const uint8_t *app, size_t app_size,
     if (app_size <= WL83_LZ4_HEADER_SIZE || ldl_le_p(app) ||
         ldl_le_p(app + 4) || ldl_le_p(app + 8) != WL83_LZ4_STAGING_ADDRESS) {
         error_setg(errp, "wl83-nor: unsupported SDRAM LZ4 application header");
-        return false;
+        return NULL;
     }
     size = ldl_le_p(app + 12);
     offset = entry - sdram_base;
     if (entry < sdram_base || offset >= sdram_size || size < 2 ||
         size > sdram_size - offset) {
         error_setg(errp, "wl83-nor: SDRAM application is outside configured RAM");
-        return false;
+        return NULL;
     }
     plain = g_malloc(size);
     if (!wl83_lz4_decode(app + WL83_LZ4_HEADER_SIZE,
                          app_size - WL83_LZ4_HEADER_SIZE, plain, size)) {
         error_setg(errp, "wl83-nor: invalid SDRAM LZ4 application data");
-        return false;
+        return NULL;
     }
-    /* Restore the unpacked payload on reset before running the SDK entry. */
-    rom_add_blob_fixed("wl83-nor.sdram", plain, size, entry);
-    return true;
+    return g_bytes_new_take(g_steal_pointer(&plain), size);
 }
 
 uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
                           uint32_t sdram_base, uint64_t sdram_size,
-                          GBytes **xip, Error **errp)
+                          GBytes **xip, GBytes **sdram, Error **errp)
 {
     DriveInfo *drive = drive_get(IF_MTD, 0, 0);
     BlockBackend *blk;
     g_autofree uint8_t *raw = NULL;
+    g_autoptr(GBytes) unpacked = NULL;
     uint8_t record[WL83_RECORD_SIZE];
     uint8_t *mapped;
     uint32_t flash_base = 0, entry, area_size, app_offset, app_size;
@@ -300,18 +299,22 @@ uint32_t wl83_nor_prepare(WL83NorMapping *mapping, bool boot,
         error_setg(errp, "wl83-nor: nor-tail requires an SDK VM record");
         return 0;
     }
-    if (xip && compressed) {
-        error_setg(errp,
-                   "wl83-nor: nor-fill-xip requires an XIP app.bin record");
-        return 0;
-    }
-    if (boot) {
-        if (compressed && !wl83_nor_load_sdram(mapped + app_offset, app_size,
-                                              entry, sdram_base, sdram_size,
-                                              errp)) {
+    if (compressed && (boot || sdram)) {
+        unpacked = wl83_nor_unpack_sdram(mapped + app_offset, app_size, entry,
+                                         sdram_base, sdram_size, errp);
+        if (!unpacked) {
             return 0;
         }
+    }
+    if (boot) {
+        if (unpacked) {
+            rom_add_blob_fixed("wl83-nor.sdram", g_bytes_get_data(unpacked, NULL),
+                               g_bytes_get_size(unpacked), entry);
+        }
         rom_add_blob_fixed("wl83-nor.xip", mapped, mapped_size, WL83_XIP_BASE);
+    }
+    if (sdram) {
+        *sdram = g_steal_pointer(&unpacked);
     }
     if (xip) {
         g_autoptr(GBytes) decoded = g_bytes_new_take(g_steal_pointer(&raw),
