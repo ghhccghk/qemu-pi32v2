@@ -420,8 +420,10 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             bool stack_pair = (words[2] & 0xe0d0) == 0x2000 &&
                               insn.op != PI32V2_FSUB && insn.op != PI32V2_FMUL &&
                               !signed_conversion_op;
+            bool multiply_stack_store = (words[2] & 0xe0d0) == 0x2080 &&
+                                        insn.op == PI32V2_FMUL;
 
-            if (!word_pair && !stack_pair) {
+            if (!word_pair && !stack_pair && !multiply_stack_store) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
