@@ -17,8 +17,10 @@
 #include "hw/block/flash.h"
 #include "hw/core/boards.h"
 #include "hw/core/loader.h"
+#include "net/can_emu.h"
 #include "system/address-spaces.h"
 #include "system/reset.h"
+#include "wl83-can.h"
 #include "wl83-core.h"
 #include "wl83-clock.h"
 #include "wl83-crc.h"
@@ -129,6 +131,7 @@ struct WL83ELFMachineState {
     bool nor_tail;
     bool spi1_flash;
     char *spi2_peer;
+    CanBusState *canbus;
     int lock_owner;
 };
 
@@ -697,6 +700,7 @@ static void wl83_elf_init(MachineState *machine)
                           WL83_NSC_NS + WL83_CORE_STRIDE);
     }
     wl83_core_init(boot->cpu);
+    wl83_can_init(boot->cpu, s->canbus);
     wl83_iic_init();
     wl83_ledc_init(boot->cpu, wl83_elf_regions[WL83_VIDEO].base,
                    wl83_elf_regions[WL83_VIDEO].size);
@@ -1064,6 +1068,12 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_spi2_peer);
     object_class_property_set_description(oc, "spi2-peer",
         "Chardev providing input bytes to the SPI2 slave");
+    object_class_property_add_link(oc, "canbus", TYPE_CAN_BUS,
+                                   offsetof(WL83ELFMachineState, canbus),
+                                   object_property_allow_set_link,
+                                   OBJ_PROP_LINK_STRONG);
+    object_class_property_set_description(oc, "canbus",
+        "Virtual CAN bus connected to the WL83 CAN controller");
 }
 
 static const TypeInfo wl83_elf_machine_type = {

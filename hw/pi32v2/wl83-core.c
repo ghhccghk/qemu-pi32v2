@@ -32,6 +32,7 @@
 #define WL83_IRQ_SPI1 11
 #define WL83_IRQ_SARADC 15
 #define WL83_IRQ_SPI2 28
+#define WL83_IRQ_CAN 36
 #define WL83_IRQ_LEDC 37
 #define WL83_IRQ_TIMER4 40
 #define WL83_IRQ_TIMER5 41
@@ -117,6 +118,7 @@ typedef struct WL83Core {
     uint8_t uart_pending;
     bool spi1_pending;
     bool spi2_pending;
+    bool can_pending;
     bool saradc_pending;
     bool ledc_pending;
     bool dcp_pending;
@@ -247,6 +249,8 @@ static int wl83_pending_irq(void *opaque)
     unsigned saradc_config = extract32(s->icfg[1], (WL83_IRQ_SARADC % 8) * 4, 4);
     unsigned spi2_config = extract32(s->icfg[WL83_IRQ_SPI2 / 8],
                                      (WL83_IRQ_SPI2 % 8) * 4, 4);
+    unsigned can_config = extract32(s->icfg[WL83_IRQ_CAN / 8],
+                                    (WL83_IRQ_CAN % 8) * 4, 4);
     unsigned ledc_config = extract32(s->icfg[WL83_IRQ_LEDC / 8],
                                      (WL83_IRQ_LEDC % 8) * 4, 4);
     unsigned timer4_config = extract32(s->icfg[WL83_IRQ_TIMER4 / 8],
@@ -288,6 +292,11 @@ static int wl83_pending_irq(void *opaque)
         (selected < 0 || (spi2_config >> 1) > priority)) {
         selected = WL83_IRQ_SPI2;
         priority = spi2_config >> 1;
+    }
+    if (s->can_pending && (can_config & 1) &&
+        (selected < 0 || (can_config >> 1) > priority)) {
+        selected = WL83_IRQ_CAN;
+        priority = can_config >> 1;
     }
     if (s->ledc_pending && (ledc_config & 1) &&
         (selected < 0 || (ledc_config >> 1) > priority)) {
@@ -368,6 +377,14 @@ void wl83_core_set_spi2_irq(CPUState *cpu, bool level)
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
     s->spi2_pending = level;
+    wl83_irq_update(s);
+}
+
+void wl83_core_set_can_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->can_pending = level;
     wl83_irq_update(s);
 }
 
@@ -1141,6 +1158,7 @@ static void wl83_core_reset(void *opaque)
     s->uart_pending = 0;
     s->spi1_pending = false;
     s->spi2_pending = false;
+    s->can_pending = false;
     s->saradc_pending = false;
     s->ledc_pending = false;
     s->dcp_pending = false;

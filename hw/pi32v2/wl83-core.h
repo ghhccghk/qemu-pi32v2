@@ -8,6 +8,7 @@ void wl83_core_set_saradc_irq(CPUState *cpu, bool level);
 void wl83_core_set_uart_irq(CPUState *cpu, unsigned port, bool level);
 void wl83_core_set_spi1_irq(CPUState *cpu, bool level);
 void wl83_core_set_spi2_irq(CPUState *cpu, bool level);
+void wl83_core_set_can_irq(CPUState *cpu, bool level);
 void wl83_core_set_ledc_irq(CPUState *cpu, bool level);
 void wl83_core_set_dcp_irq(CPUState *cpu, bool level);
 
