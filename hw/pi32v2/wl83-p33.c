@@ -47,6 +47,7 @@ enum {
     P33_PCNT_CON = 0x92,
     P33_PR_PWR = 0xa0,
     P33_PR_PWR_MCLR = BIT(3),
+    P33_RTC_ADC0 = 0xa3,
     P33_CLK_CON0 = 0xa6,
     P33_EFUSE_CON0 = 0xb0,
     P33_EFUSE_CON1 = 0xb1,
@@ -75,6 +76,8 @@ enum {
     RTC_PR_DIR = 0x9b,
     RTC_PR_HD = 0x9f,
     RTC_ADC_CON = 0xa4,
+    RTC_ADC_DETECT_EN = BIT(0),
+    RTC_ADC_CHANNEL_MASK = 3 << 1,
     RTC_OSL_CON = 0xa5,
     RTC_RST_CON = 0xab,
 };
@@ -93,6 +96,8 @@ struct WL83P33 {
     uint8_t iov_con0, dcv_con0, dvd_con0;
     uint8_t avd18_con0, avd28_con0;
     uint8_t wvdd_auto[2], rtc_adc_con, rtc_osl_con;
+    uint8_t rtc_adc0;
+    bool rtc_adc_fixture;
     uint8_t lrc_con[2], pmu_con0, pmu_con4, lp_prp[2], lp_tmr0_con, clk_con0;
     uint8_t vlvd_con, pcnt_con;
     uint8_t efuse_con[3];
@@ -110,6 +115,18 @@ struct WL83P33 {
 uint8_t wl83_p33_adc_mux(const WL83P33 *s)
 {
     return s->pmu_adc0;
+}
+
+bool wl83_p33_rtc_adc_input(const WL83P33 *s, bool *pd)
+{
+    /* The SDK uses RTC detector channel 3 for its access check. */
+    if (!s->rtc_adc_fixture ||
+        (s->rtc_adc_con & (RTC_ADC_DETECT_EN | RTC_ADC_CHANNEL_MASK)) !=
+        (RTC_ADC_DETECT_EN | (3 << 1))) {
+        return false;
+    }
+    *pd = s->rtc_adc0 & BIT(0);
+    return true;
 }
 
 static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
@@ -187,6 +204,8 @@ static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
             return NULL;
         }
         return &s->pr_pwr;
+    case P33_RTC_ADC0:
+        return s->rtc_adc_fixture ? &s->rtc_adc0 : NULL;
     case P33_CLK_CON0:
         return &s->clk_con0;
     case P33_EFUSE_CON0 ... P33_EFUSE_CON2:
@@ -360,6 +379,7 @@ static void wl83_p33_reset(void *opaque)
     s->avd18_con0 = 0;
     s->avd28_con0 = 0;
     memset(s->wvdd_auto, 0, sizeof(s->wvdd_auto));
+    s->rtc_adc0 = 0;
     s->rtc_adc_con = 0;
     s->rtc_osl_con = 0;
     s->dcd_con0 = 0;
@@ -383,11 +403,13 @@ static void wl83_p33_reset(void *opaque)
     s->pr_pwr = s->initial_mclr == WL83_MCLR_ON ? P33_PR_PWR_MCLR : 0;
 }
 
-WL83P33 *wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages)
+WL83P33 *wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages,
+                      bool rtc_adc_fixture)
 {
     WL83P33 *s = g_new0(WL83P33, 1);
 
     s->initial_mclr = mclr;
+    s->rtc_adc_fixture = rtc_adc_fixture;
     if (efuse_pages) {
         memcpy(s->efuse_pages, efuse_pages, sizeof(s->efuse_pages));
         s->efuse_configured = true;

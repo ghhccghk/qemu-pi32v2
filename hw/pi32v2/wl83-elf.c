@@ -58,6 +58,7 @@
 #define WL83_ADC_IO_CHANNEL_MASK (15u << 19)
 #define WL83_ADC_CHANNEL_MASK (7u << 23)
 #define WL83_ADC_PMU_CH (2u << 23)
+#define WL83_ADC_RTC_CH (3u << 23)
 #define WL83_ADC_IRQ_EN BIT(28)
 #define WL83_ADC_CLEAR BIT(29)
 #define WL83_ADC_PENDING BIT(30)
@@ -113,9 +114,12 @@ struct WL83ELFMachineState {
     uint16_t adc_vbat;
     uint16_t adc_vbg;
     uint16_t adc_pd00;
+    uint16_t adc_rtc_pd_set;
+    uint16_t adc_rtc_pd_clear;
     bool adc_pending;
     bool adc_configured;
     bool adc_pd00_configured;
+    bool adc_rtc_configured;
     bool gpio_inputs_configured;
     WL83GPIOInputs *gpio_inputs;
     WL83GPIOIIC gpio_iic;
@@ -480,6 +484,7 @@ static MemTxResult wl83_adc_write(void *opaque, hwaddr addr, uint64_t value,
     if ((con & (WL83_ADC_ENABLE | WL83_ADC_START)) ==
         (WL83_ADC_ENABLE | WL83_ADC_START)) {
         bool vbg = s->wla_con0.value & WL83_WLA_TEST_VBG;
+        bool rtc_pd;
         uint8_t mux = wl83_p33_adc_mux(s->p33) & WL83_PMU_ADC_MUX_MASK;
 
         if (s->adc_configured && s->wla_con0.initialized &&
@@ -492,6 +497,12 @@ static MemTxResult wl83_adc_write(void *opaque, hwaddr addr, uint64_t value,
                            WL83_ADC_IO_CH)) == WL83_ADC_IO_CH) {
             /* The SDK maps I/O channel zero to PD00. */
             s->adc_result = s->adc_pd00;
+        } else if (s->adc_rtc_configured && s->wla_con0.initialized && !vbg &&
+                   (con & (WL83_ADC_CHANNEL_MASK | WL83_ADC_TEST_CH |
+                           WL83_ADC_IO_CH)) ==
+                   (WL83_ADC_RTC_CH | WL83_ADC_TEST_CH) &&
+                   wl83_p33_rtc_adc_input(s->p33, &rtc_pd)) {
+            s->adc_result = rtc_pd ? s->adc_rtc_pd_set : s->adc_rtc_pd_clear;
         } else {
             qemu_log_mask(LOG_UNIMP,
                           "wl83-adc: unsupported conversion CON=0x%08x "
@@ -692,7 +703,8 @@ static void wl83_elf_init(MachineState *machine)
     }
     wl83_crc_init();
     s->p33 = wl83_p33_init(s->mclr,
-                          s->efuse_configured ? s->efuse_pages : NULL);
+                          s->efuse_configured ? s->efuse_pages : NULL,
+                          s->adc_rtc_configured);
     wl83_clock_init();
     memory_region_init_io(&s->rand64, OBJECT(s), &wl83_rand64_ops, s,
                           "wl83-rand64", 8);
@@ -878,6 +890,42 @@ static void wl83_elf_set_adc_samples(Object *obj, const char *value, Error **err
     s->adc_pd00 = pd00;
     s->adc_pd00_configured = have_pd00;
     s->adc_configured = true;
+}
+
+static char *wl83_elf_get_rtc_adc_samples(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->adc_rtc_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("%u:%u", s->adc_rtc_pd_set, s->adc_rtc_pd_clear);
+}
+
+static void wl83_elf_set_rtc_adc_samples(Object *obj, const char *value,
+                                        Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const char *sep;
+    uint64_t pd_set, pd_clear;
+
+    if (s->p33) {
+        error_setg(errp, "rtc-adc-samples is a machine initialization option");
+        return;
+    }
+    if (g_str_equal(value, "unset")) {
+        s->adc_rtc_configured = false;
+        return;
+    }
+    if (qemu_strtou64(value, &sep, 0, &pd_set) || *sep != ':' ||
+        qemu_strtou64(sep + 1, NULL, 0, &pd_clear) ||
+        pd_set >= UINT16_MAX || pd_clear >= UINT16_MAX) {
+        error_setg(errp, "rtc-adc-samples must be PD_SET:PD_CLEAR (0..65534) or unset");
+        return;
+    }
+    s->adc_rtc_pd_set = pd_set;
+    s->adc_rtc_pd_clear = pd_clear;
+    s->adc_rtc_configured = true;
 }
 
 static char *wl83_elf_get_gpio_inputs(Object *obj, Error **errp)
@@ -1141,6 +1189,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_adc_samples);
     object_class_property_set_description(oc, "adc-samples",
         "Test ADC results for the PMU channels and PD00 (VBAT:VBG[:PD00])");
+    object_class_property_add_str(oc, "rtc-adc-samples",
+                                  wl83_elf_get_rtc_adc_samples,
+                                  wl83_elf_set_rtc_adc_samples);
+    object_class_property_set_description(oc, "rtc-adc-samples",
+        "Test ADC results for RTC detector channel 3 (PD_SET:PD_CLEAR or unset)");
     object_class_property_add_str(oc, "gpio-inputs", wl83_elf_get_gpio_inputs,
                                   wl83_elf_set_gpio_inputs);
     object_class_property_set_description(oc, "gpio-inputs",
