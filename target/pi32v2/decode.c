@@ -109,6 +109,7 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xff22, PI32V2_BGE_MODIMM, 6 },
     { 0xffff, 0xff00, PI32V2_BEQ_S10, 6 },
     { 0xffff, 0xff01, PI32V2_BNE_S10, 6 },
+    { 0xffff, 0xff02, PI32V2_BGE_U12, 6 },
     { 0xffff, 0xff03, PI32V2_BLT_U12, 6 },
     { 0xffff, 0xff08, PI32V2_BGT_U12, 6 },
     { 0xffff, 0xff60, PI32V2_BEQ_BIT, 6 },
@@ -1377,6 +1378,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BLE_U10:
     case PI32V2_BLT_U10:
     case PI32V2_BGE_U10:
+    case PI32V2_BGE_U12:
     case PI32V2_BGT_S10:
     case PI32V2_BLE_S10:
     case PI32V2_BGE_S10:
@@ -1384,7 +1386,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if (encoding->length == 6) {
             insn.rs = words[1] >> 12;
             insn.extra = words[1] & 0xfff;
-            if (insn.op != PI32V2_BGT_U12 && insn.op != PI32V2_BLT_U12) {
+            if (insn.op != PI32V2_BGT_U12 && insn.op != PI32V2_BLT_U12 &&
+                insn.op != PI32V2_BGE_U12) {
                 insn.extra = signed_field(insn.extra, 12);
             }
             insn.imm = signed_field(words[2], 16) * 2;
