@@ -364,6 +364,8 @@ typedef enum PI32V2Opcode {
     PI32V2_FTOF_TRUNC,
     PI32V2_IFF_GT_RR,
     PI32V2_IFF_LT_RR,
+    PI32V2_LD_HU_PRE_REG,
+    PI32V2_LD_HS_PRE_REG,
 } PI32V2Opcode;
 
 typedef enum PI32V2PairShift {

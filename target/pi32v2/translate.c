@@ -1298,12 +1298,19 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         break;
     }
+    case PI32V2_LD_HU_PRE_REG:
+    case PI32V2_LD_HS_PRE_REG:
     case PI32V2_ST_H_PRE_REG: {
         TCGv_i32 addr = tcg_temp_new_i32();
 
         tcg_gen_add_i32(addr, regs[insn.rs], regs[insn.extra]);
-        tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, MO_LEUW);
-        tcg_gen_mov_i32(regs[insn.rs], addr);
+        if (insn.op == PI32V2_ST_H_PRE_REG) {
+            tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, MO_LEUW);
+            tcg_gen_mov_i32(regs[insn.rs], addr);
+        } else {
+            gen_load_pre(insn, addr,
+                         insn.op == PI32V2_LD_HS_PRE_REG ? MO_LESW : MO_LEUW);
+        }
         break;
     }
     case PI32V2_ST_H_POST_REG:
