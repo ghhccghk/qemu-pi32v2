@@ -1107,8 +1107,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_REP_COPY_POST_LONG_LOAD: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra & 0xffff });
+        MemOp size = store.op == PI32V2_ST_W_POST ? MO_LEUL : MO_UB;
 
-        gen_rep_copy_post(insn, store, insn.extra >> 16, MO_UB);
+        gen_rep_copy_post(insn, store, insn.extra >> 16, size);
         break;
     }
     case PI32V2_REP_ADD_ST_W: {
