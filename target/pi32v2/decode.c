@@ -667,6 +667,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.op = sub ? PI32V2_SUB_RRR_ST_W_PAR : PI32V2_ADD_RRR_ST_W_PAR;
         } else if (sub && suffix == 0x4088) {
             insn.op = PI32V2_SUB_RRR_ST_B_PAR;
+        } else if (!sub && suffix == 0x6088) {
+            insn.op = PI32V2_ADD_RRR_ST_H_PAR;
         } else if (!sub && (words[2] & 0xff80) == 0x0700) {
             unsigned base = (words[2] >> 4) & 7;
             unsigned dst = words[2] & 7;
@@ -2235,6 +2237,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_ADD_RR_LD_BU_PAR:
     case PI32V2_ADD_RRR_LD_BU_POST_PAR:
     case PI32V2_ADD_RRR_ST_B_PAR:
+    case PI32V2_ADD_RRR_ST_H_PAR:
     case PI32V2_SUB_RRR_ST_B_PAR:
     case PI32V2_SUB_RRR_LD_W_PAR:
     case PI32V2_SUB_RRR_ST_W_PAR:
