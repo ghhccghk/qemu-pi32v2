@@ -25,6 +25,7 @@
 #include "wl83-clock.h"
 #include "wl83-crc.h"
 #include "wl83-dcp.h"
+#include "wl83-dma2d.h"
 #include "wl83-gpio.h"
 #include "wl83-iic.h"
 #include "wl83-ledc.h"
@@ -139,6 +140,7 @@ struct WL83ELFMachineState {
     bool nor_tail;
     bool nor_fill_xip;
     bool mcpwm_storage;
+    bool dma2d_poll;
     bool sdram_protection_storage;
     bool spi1_flash;
     bool spi1_peer_no_cs;
@@ -836,6 +838,11 @@ static void wl83_elf_init(MachineState *machine)
     if (s->mcpwm_storage) {
         wl83_pwm_init();
     }
+    if (s->dma2d_poll) {
+        wl83_dma2d_init(wl83_elf_regions[WL83_RAM0].base,
+                        wl83_elf_regions[WL83_RAM0].size,
+                        WL83_SDRAM_DMA_BASE, machine->ram_size);
+    }
     if (s->sdram_protection_storage) {
         wl83_sdram_protection_storage_init();
     }
@@ -1208,6 +1215,16 @@ static void wl83_elf_set_nor_fill_xip(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->nor_fill_xip = value;
 }
 
+static bool wl83_elf_get_dma2d_poll(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->dma2d_poll;
+}
+
+static void wl83_elf_set_dma2d_poll(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->dma2d_poll = value;
+}
+
 static bool wl83_elf_get_mcpwm_storage(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->mcpwm_storage;
@@ -1389,6 +1406,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_nor_fill_xip);
     object_class_property_set_description(oc, "nor-fill-xip",
         "Verify ELF data and fill XIP and SDRAM from the paired SDK MTD NOR");
+    object_class_property_add_bool(oc, "dma2d-poll", wl83_elf_get_dma2d_poll,
+                                   wl83_elf_set_dma2d_poll);
+    object_class_property_set_description(oc, "dma2d-poll",
+                                          "Enable WL83 DMA2D RGB565 polling");
     object_class_property_add_bool(oc, "mcpwm-storage",
                                    wl83_elf_get_mcpwm_storage,
                                    wl83_elf_set_mcpwm_storage);
