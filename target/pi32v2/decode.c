@@ -418,7 +418,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
                                insn.op == PI32V2_FADD || insn.op == PI32V2_FMUL)) ||
                              (suffix == 0x6080 && shared_data);
             bool stack_pair = (words[2] & 0xe0d0) == 0x2000 &&
-                              insn.op != PI32V2_FSUB && insn.op != PI32V2_FMUL &&
+                              insn.op != PI32V2_FSUB &&
+                              (insn.op != PI32V2_FMUL || !shared_data) &&
                               !signed_conversion_op;
             bool multiply_stack_store = (words[2] & 0xe0d0) == 0x2080 &&
                                         insn.op == PI32V2_FMUL;
