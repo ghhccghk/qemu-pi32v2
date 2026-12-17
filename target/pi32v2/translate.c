@@ -424,6 +424,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IFS_LT_S12:
     case PI32V2_IFS_LT_MODIMM:
     case PI32V2_IF_GE_RR:
+    case PI32V2_IFF_UGE_RR:
     case PI32V2_IFS_GE_RR:
     case PI32V2_IFS_LT_RR:
     case PI32V2_IFS_GT_RR:
@@ -475,7 +476,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         if (remaining) {
             goto unsupported;
         }
-        if (insn.op == PI32V2_IF_GE_RR || insn.op == PI32V2_IFS_GE_RR ||
+        if (insn.op == PI32V2_IFF_UGE_RR) {
+            /* Unordered-or-greater-or-equal is the inverse of ordered less. */
+            value = tcg_temp_new_i32();
+            gen_helper_pi32v2_fp32_branch(value, tcg_constant_i32(PI32V2_BFLT_RR),
+                                         regs[insn.rs], regs[insn.rd]);
+        } else if (insn.op == PI32V2_IF_GE_RR || insn.op == PI32V2_IFS_GE_RR ||
             insn.op == PI32V2_IF_LT_RR || insn.op == PI32V2_IFS_GT_RR ||
             insn.op == PI32V2_IF_GT_RR || insn.op == PI32V2_IF_NE_RR ||
             insn.op == PI32V2_IF_EQ_RR || insn.op == PI32V2_IF_LE_RR ||
