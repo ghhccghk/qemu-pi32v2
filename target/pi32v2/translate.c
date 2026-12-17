@@ -1542,6 +1542,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_AND_IMM_LD_BU_PAR:
     case PI32V2_AND_IMM_LD_HU_PAR:
     case PI32V2_AND_IMM_LD_W_PAR:
+    case PI32V2_OR_IMM_LD_BU_PAR:
     case PI32V2_OR_IMM_LD_W_PAR:
     case PI32V2_OR_RR_LD_BU_PAR:
     case PI32V2_OR_RR_LD_W_SP_PAR:
@@ -1560,7 +1561,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             insn.op == PI32V2_AND_IMM_LD_HU_PAR ||
             insn.op == PI32V2_AND_IMM_LD_W_PAR) {
             tcg_gen_andi_i32(extended, regs[insn.rs], insn.imm);
-        } else if (insn.op == PI32V2_OR_IMM_LD_W_PAR) {
+        } else if (insn.op == PI32V2_OR_IMM_LD_BU_PAR ||
+                   insn.op == PI32V2_OR_IMM_LD_W_PAR) {
             tcg_gen_ori_i32(extended, regs[insn.rs], insn.imm);
         } else if (insn.op == PI32V2_OR_RR_LD_BU_PAR ||
                    insn.op == PI32V2_OR_RR_LD_W_SP_PAR) {
