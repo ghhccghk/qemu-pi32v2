@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
+#include "qemu/timer.h"
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "system/reset.h"
+#include "wl83-core.h"
 #include "wl83-p33.h"
 
 enum {
@@ -26,6 +29,7 @@ enum {
     P33_DCD_CON1 = 0x0a,
     P33_DVD_CON0 = 0x0b,
     P33_VLVD_CON = 0x10,
+    P33_RTC_WAKE_ACK = BIT(6),
     P33_RST_SRC = 0x12,
     P33_LRC_CON0 = 0x13,
     P33_LRC_CON1 = 0x14,
@@ -49,6 +53,8 @@ enum {
     P33_PR_PWR_MCLR = BIT(3),
     P33_RTC_ADC0 = 0xa3,
     P33_CLK_CON0 = 0xa6,
+    P33_WKUP_SRC = 0xa8,
+    P33_WKUP_RTC = BIT(4),
     P33_EFUSE_CON0 = 0xb0,
     P33_EFUSE_CON1 = 0xb1,
     P33_EFUSE_CON2 = 0xb2,
@@ -71,14 +77,30 @@ enum {
     P33_WKUP_N_PND1 = 0xef,
     P33_PV_DIR = 0xf1,
     P33_PV_HD = 0xf5,
+    RTC_ALM_CON = 0x80,
+    RTC_ALM_CONFIG_MASK = 0x1d,
+    RTC_ALM_ENABLE = BIT(0),
+    RTC_ALM_PENDING = BIT(7),
+    RTC_CON0 = 0x84,
+    RTC_WRITE_TIME = 0x01,
+    RTC_WRITE_ALARM = 0x02,
+    RTC_READ_TIME = 0x10,
+    RTC_READ_ALARM = 0x20,
+    RTC_PAYLOAD_SIZE = 6,
     RTC_WKUP_P_IE0 = 0x91,
     RTC_WKUP_N_IE0 = 0x92,
+    RTC_WKUP_P_PND0 = 0x95,
+    RTC_WKUP_N_PND0 = 0x96,
     RTC_PR_DIR = 0x9b,
     RTC_PR_HD = 0x9f,
+    RTC_TIME_CON = 0xa0,
+    RTC_TIME_PND = 0xa2,
     RTC_ADC_CON = 0xa4,
     RTC_ADC_DETECT_EN = BIT(0),
     RTC_ADC_CHANNEL_MASK = 3 << 1,
     RTC_OSL_CON = 0xa5,
+    RTC_WKUP_SRC = 0xa8,
+    RTC_WKUP_ALARM = BIT(0),
     RTC_RST_CON = 0xab,
 };
 
@@ -98,6 +120,14 @@ struct WL83P33 {
     uint8_t wvdd_auto[2], rtc_adc_con, rtc_osl_con;
     uint8_t rtc_adc0;
     bool rtc_adc_fixture;
+    bool rtc_calendar_enabled;
+    uint8_t rtc_alm_con, rtc_time_con;
+    uint8_t rtc_calendar_op, rtc_payload[RTC_PAYLOAD_SIZE];
+    uint64_t rtc_initial[2], rtc_time, rtc_alarm;
+    int64_t rtc_time_ns;
+    QEMUTimer *rtc_alarm_timer;
+    CPUState *rtc_irq_cpu;
+    bool rtc_alarm_pending, rtc_wake_pending;
     uint8_t lrc_con[2], pmu_con0, pmu_con4, lp_prp[2], lp_tmr0_con, clk_con0;
     uint8_t vlvd_con, pcnt_con;
     uint8_t efuse_con[3];
@@ -137,6 +167,10 @@ static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
             return &s->rtc_wkup_ie[s->address - RTC_WKUP_P_IE0];
         case RTC_PR_DIR ... RTC_PR_HD:
             return &s->rtc_pr[s->address - RTC_PR_DIR];
+        case RTC_ALM_CON:
+            return s->rtc_calendar_enabled ? &s->rtc_alm_con : NULL;
+        case RTC_TIME_CON:
+            return s->rtc_calendar_enabled ? &s->rtc_time_con : NULL;
         case RTC_ADC_CON:
             return &s->rtc_adc_con;
         case RTC_OSL_CON:
@@ -231,9 +265,107 @@ static uint8_t *wl83_p33_register(WL83P33 *s, bool rtc)
     }
 }
 
+static void wl83_p33_rtc_schedule_alarm(WL83P33 *s)
+{
+    uint64_t seconds;
+    int64_t now, elapsed, delay, remaining;
+
+    timer_del(s->rtc_alarm_timer);
+    if (!(s->rtc_alm_con & RTC_ALM_ENABLE) || s->rtc_alarm_pending) {
+        return;
+    }
+    now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    elapsed = now - s->rtc_time_ns;
+    seconds = (s->rtc_time + elapsed / NANOSECONDS_PER_SECOND) %
+              WL83_RTC_CALENDAR_SECONDS;
+    if (s->rtc_alarm <= seconds) {
+        return;
+    }
+    delay = (s->rtc_alarm - seconds) * NANOSECONDS_PER_SECOND;
+    remaining = delay - elapsed % NANOSECONDS_PER_SECOND;
+    timer_mod_ns(s->rtc_alarm_timer, MIN(now, INT64_MAX - remaining) + remaining);
+}
+
+static void wl83_p33_rtc_alarm_expired(void *opaque)
+{
+    WL83P33 *s = opaque;
+
+    s->rtc_alarm_pending = true;
+    s->rtc_wake_pending = true;
+    wl83_core_set_pmu_soft_irq(s->rtc_irq_cpu, true);
+}
+
+static bool wl83_p33_rtc_calendar_byte(WL83P33 *s)
+{
+    unsigned index;
+    uint64_t seconds;
+    uint8_t *data = s->rtc_payload;
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!s->rtc_calendar_enabled) {
+        return false;
+    }
+    if (s->count == 2) {
+        if (s->command == P33_OR &&
+            (s->dat == RTC_READ_TIME || s->dat == RTC_READ_ALARM)) {
+            /* Read the entire timestamp from one snapshot. */
+            seconds = s->dat == RTC_READ_ALARM ? s->rtc_alarm :
+                s->rtc_time + (now - s->rtc_time_ns) / NANOSECONDS_PER_SECOND;
+            data[0] = 0;
+            stw_be_p(data + 1, (seconds % WL83_RTC_CALENDAR_SECONDS) / 86400);
+            data[3] = seconds / 3600 % 24;
+            data[4] = seconds / 60 % 60;
+            data[5] = seconds % 60;
+        } else if (s->command != 0 ||
+                   (s->dat != RTC_WRITE_TIME && s->dat != RTC_WRITE_ALARM)) {
+            return false;
+        }
+        s->rtc_calendar_op = s->dat;
+        return true;
+    }
+
+    index = s->count - 3;
+    if (index >= RTC_PAYLOAD_SIZE) {
+        return false;
+    }
+    if (s->rtc_calendar_op == RTC_READ_TIME ||
+        s->rtc_calendar_op == RTC_READ_ALARM) {
+        s->dat = data[index];
+        return true;
+    }
+
+    data[index] = s->dat;
+    if (index != RTC_PAYLOAD_SIZE - 1) {
+        return true;
+    }
+    if (data[0] || data[3] >= 24 || data[4] >= 60 || data[5] >= 60) {
+        return false;
+    }
+    seconds = ((uint64_t)lduw_be_p(data + 1) * 24 + data[3]) * 3600 +
+              data[4] * 60 + data[5];
+    if (s->rtc_calendar_op == RTC_WRITE_TIME) {
+        s->rtc_time = seconds;
+        s->rtc_time_ns = now;
+    } else {
+        s->rtc_alarm = seconds;
+    }
+    wl83_p33_rtc_schedule_alarm(s);
+    return true;
+}
+
 static bool wl83_p33_transfer(WL83P33 *s, bool rtc)
 {
     uint8_t *reg;
+    uint8_t mask = UINT8_MAX;
+    uint8_t value;
+
+    if (rtc && s->count >= 2 && s->address == RTC_CON0) {
+        if (!wl83_p33_rtc_calendar_byte(s)) {
+            return false;
+        }
+        s->count++;
+        return true;
+    }
 
     switch (s->count) {
     case 0:
@@ -247,6 +379,23 @@ static bool wl83_p33_transfer(WL83P33 *s, bool rtc)
         s->address = s->dat;
         break;
     case 2:
+        if (s->rtc_calendar_enabled && s->command == P33_READ) {
+            if (!rtc && s->address == P33_WKUP_SRC) {
+                s->dat = s->rtc_wake_pending ? P33_WKUP_RTC : 0;
+                break;
+            }
+            if (rtc && s->address == RTC_WKUP_SRC) {
+                s->dat = s->rtc_alarm_pending ? RTC_WKUP_ALARM : 0;
+                break;
+            }
+            if (rtc && (s->address == RTC_TIME_PND ||
+                        s->address == RTC_WKUP_P_PND0 ||
+                        s->address == RTC_WKUP_N_PND0)) {
+                /* The calendar supplies an alarm source only. */
+                s->dat = 0;
+                break;
+            }
+        }
         if (!rtc && s->address == P33_EFUSE_RDAT) {
             unsigned page = s->efuse_con[0] >> 6;
             unsigned byte = extract32(s->efuse_con[1], 2, 2);
@@ -283,14 +432,36 @@ static bool wl83_p33_transfer(WL83P33 *s, bool rtc)
         if (!reg) {
             return false;
         }
+        if (rtc && s->address == RTC_ALM_CON) {
+            mask = RTC_ALM_CONFIG_MASK;
+        } else if (rtc && s->address == RTC_TIME_CON) {
+            mask = 0x0f;
+        }
         if (s->command == P33_READ) {
             s->dat = *reg;
-        } else if (s->command == P33_OR) {
-            *reg |= s->dat;
-        } else if (s->command == P33_AND) {
-            *reg &= s->dat;
+            if (rtc && s->address == RTC_ALM_CON && s->rtc_alarm_pending) {
+                s->dat |= RTC_ALM_PENDING;
+            }
         } else {
-            *reg = s->dat;
+            value = s->command == P33_OR ? *reg | s->dat :
+                    s->command == P33_AND ? *reg & s->dat : s->dat;
+            if (value & ~mask) {
+                return false;
+            }
+            *reg = value;
+            if (rtc && s->address == RTC_ALM_CON) {
+                if (!(value & RTC_ALM_ENABLE)) {
+                    s->rtc_alarm_pending = false;
+                }
+                wl83_p33_rtc_schedule_alarm(s);
+            }
+            if (!rtc && s->address == P33_VLVD_CON &&
+                s->rtc_calendar_enabled && s->command != P33_AND &&
+                (s->dat & P33_RTC_WAKE_ACK)) {
+                s->rtc_wake_pending = false;
+                s->vlvd_con &= ~P33_RTC_WAKE_ACK;
+                wl83_core_set_pmu_soft_irq(s->rtc_irq_cpu, false);
+            }
         }
         break;
     default:
@@ -371,6 +542,18 @@ static void wl83_p33_reset(void *opaque)
     s->rst_src = 0;
     s->rst_flag = 0;
     s->rtc_rst_con = 0;
+    s->rtc_time_con = 0;
+    s->rtc_alm_con = 0;
+    s->rtc_calendar_op = 0;
+    s->rtc_time = s->rtc_initial[0];
+    s->rtc_alarm = s->rtc_initial[1];
+    s->rtc_time_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->rtc_alarm_pending = false;
+    s->rtc_wake_pending = false;
+    if (s->rtc_alarm_timer) {
+        timer_del(s->rtc_alarm_timer);
+        wl83_core_set_pmu_soft_irq(s->rtc_irq_cpu, false);
+    }
     s->ana_flow0 = 0;
     s->pmu_adc0 = 0;
     s->iov_con0 = 0;
@@ -404,12 +587,20 @@ static void wl83_p33_reset(void *opaque)
 }
 
 WL83P33 *wl83_p33_init(WL83MCLRState mclr, const uint32_t *efuse_pages,
-                      bool rtc_adc_fixture)
+                       bool rtc_adc_fixture, const uint64_t *rtc_calendar,
+                       CPUState *cpu)
 {
     WL83P33 *s = g_new0(WL83P33, 1);
 
     s->initial_mclr = mclr;
     s->rtc_adc_fixture = rtc_adc_fixture;
+    if (rtc_calendar) {
+        memcpy(s->rtc_initial, rtc_calendar, sizeof(s->rtc_initial));
+        s->rtc_calendar_enabled = true;
+        s->rtc_irq_cpu = cpu;
+        s->rtc_alarm_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
+                                          wl83_p33_rtc_alarm_expired, s);
+    }
     if (efuse_pages) {
         memcpy(s->efuse_pages, efuse_pages, sizeof(s->efuse_pages));
         s->efuse_configured = true;

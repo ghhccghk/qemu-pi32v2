@@ -120,6 +120,8 @@ struct WL83ELFMachineState {
     bool adc_configured;
     bool adc_pd00_configured;
     bool adc_rtc_configured;
+    bool rtc_calendar_configured;
+    uint64_t rtc_calendar[2];
     bool gpio_inputs_configured;
     WL83GPIOInputs *gpio_inputs;
     WL83GPIOIIC gpio_iic;
@@ -704,7 +706,9 @@ static void wl83_elf_init(MachineState *machine)
     wl83_crc_init();
     s->p33 = wl83_p33_init(s->mclr,
                           s->efuse_configured ? s->efuse_pages : NULL,
-                          s->adc_rtc_configured);
+                          s->adc_rtc_configured,
+                          s->rtc_calendar_configured ? s->rtc_calendar : NULL,
+                          boot->cpu);
     wl83_clock_init();
     memory_region_init_io(&s->rand64, OBJECT(s), &wl83_rand64_ops, s,
                           "wl83-rand64", 8);
@@ -926,6 +930,46 @@ static void wl83_elf_set_rtc_adc_samples(Object *obj, const char *value,
     s->adc_rtc_pd_set = pd_set;
     s->adc_rtc_pd_clear = pd_clear;
     s->adc_rtc_configured = true;
+}
+
+static char *wl83_elf_get_rtc_calendar(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (!s->rtc_calendar_configured) {
+        return g_strdup("unset");
+    }
+    return g_strdup_printf("%" PRIu64 ":%" PRIu64,
+                           s->rtc_calendar[0], s->rtc_calendar[1]);
+}
+
+static void wl83_elf_set_rtc_calendar(Object *obj, const char *value,
+                                    Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    const char *sep;
+    uint64_t seconds, alarm;
+
+    if (s->p33) {
+        error_setg(errp, "rtc-calendar is a machine initialization option");
+        return;
+    }
+    if (g_str_equal(value, "unset")) {
+        s->rtc_calendar_configured = false;
+        return;
+    }
+    if (qemu_strtou64(value, &sep, 10, &seconds) || *sep != ':' ||
+        qemu_strtou64(sep + 1, NULL, 10, &alarm) ||
+        seconds >= WL83_RTC_CALENDAR_SECONDS ||
+        alarm >= WL83_RTC_CALENDAR_SECONDS) {
+        error_setg(errp, "rtc-calendar must be TIME:ALARM in seconds since "
+                   "2000-01-01 (each below %" PRIu64 ") or unset",
+                   WL83_RTC_CALENDAR_SECONDS);
+        return;
+    }
+    s->rtc_calendar[0] = seconds;
+    s->rtc_calendar[1] = alarm;
+    s->rtc_calendar_configured = true;
 }
 
 static char *wl83_elf_get_gpio_inputs(Object *obj, Error **errp)
@@ -1194,6 +1238,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_rtc_adc_samples);
     object_class_property_set_description(oc, "rtc-adc-samples",
         "Test ADC results for RTC detector channel 3 (PD_SET:PD_CLEAR or unset)");
+    object_class_property_add_str(oc, "rtc-calendar",
+                                  wl83_elf_get_rtc_calendar,
+                                  wl83_elf_set_rtc_calendar);
+    object_class_property_set_description(oc, "rtc-calendar",
+        "Initial RTC time and alarm in seconds since 2000-01-01 (TIME:ALARM)");
     object_class_property_add_str(oc, "gpio-inputs", wl83_elf_get_gpio_inputs,
                                   wl83_elf_set_gpio_inputs);
     object_class_property_set_description(oc, "gpio-inputs",
