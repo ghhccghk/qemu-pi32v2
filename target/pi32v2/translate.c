@@ -1459,6 +1459,13 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         gen_add_sub(regs[insn.rd], regs[insn.rs], regs[insn.extra],
                     insn.op == PI32V2_SUB_RRR);
         break;
+    case PI32V2_ADD_RRR_LD_BU_POST_PAR: {
+        PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra });
+
+        gen_load_post(load, MO_UB);
+        gen_add(regs[insn.rd], regs[insn.rs], regs[insn.imm]);
+        break;
+    }
     case PI32V2_ADD_RRR_LD_W_PAR:
     case PI32V2_SUB_RRR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_W_PAR:
