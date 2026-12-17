@@ -1226,6 +1226,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             base = tcg_temp_new_i32();
             /* A listed base register receives its loaded value. */
             tcg_gen_subi_i32(base, regs[insn.rs], ctpop16(insn.extra) * 4);
+        } else if (load && (insn.extra & BIT(insn.rs))) {
+            /* Keep the input address for loads after the base is overwritten. */
+            base = tcg_temp_new_i32();
+            tcg_gen_mov_i32(base, regs[insn.rs]);
         }
         for (unsigned reg = 0; reg < PI32V2_NUM_REGS; reg++) {
             if (insn.extra & BIT(reg)) {

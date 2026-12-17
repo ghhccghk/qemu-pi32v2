@@ -2121,8 +2121,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LOAD_MULTIPLE_PRE:
         insn.rs = first & 15;
         insn.extra = words[1];
-        if (insn.op == PI32V2_LOAD_MULTIPLE &&
-            (!insn.extra || (insn.extra & (1u << insn.rs)))) {
+        if (insn.op == PI32V2_LOAD_MULTIPLE && !insn.extra) {
             insn.op = PI32V2_ILLEGAL;
         }
         break;
