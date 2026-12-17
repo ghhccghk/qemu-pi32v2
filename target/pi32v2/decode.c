@@ -546,12 +546,13 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_DIV_U_ST_W_PAR: {
         unsigned selector = words[1] & 15;
         unsigned suffix = words[2] & 0xe088;
+        bool stack_load = (words[2] & 0xe0d0) == 0x2000;
 
-        if (selector == 1 && (words[2] & 0xe0d0) == 0x2000) {
+        if (selector == 1 && stack_load) {
             insn.op = PI32V2_DIV_S_LD_SP_PAR;
         } else if (selector == 1 && (suffix == 0x6000 || suffix == 0x6080)) {
             insn.op = PI32V2_DIV_S_MEM_W_PAR;
-        } else if (selector == 0 && suffix == 0x6000) {
+        } else if (selector == 0 && (suffix == 0x6000 || stack_load)) {
             insn.op = PI32V2_DIV_U_LD_W_PAR;
         } else if (selector == 0 && suffix == 0x4008 &&
                    (words[1] >> 12) != (words[2] & 7)) {
@@ -829,7 +830,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
 
             if ((words[2] & 0xe0d0) == 0x2080) {
                 insn.op = PI32V2_MUL_RRR_ST_W_SP_PAR;
-            } else if (suffix != 0x6000 && suffix != 0x6080) {
+            } else if (suffix != 0x6000 && suffix != 0x6080 &&
+                       (words[2] & 0xe0d0) != 0x2000) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
