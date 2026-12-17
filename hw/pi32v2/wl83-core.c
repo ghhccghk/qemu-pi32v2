@@ -38,6 +38,7 @@
 #define WL83_IRQ_TIMER4 40
 #define WL83_IRQ_TIMER5 41
 #define WL83_IRQ_DCP 57
+#define WL83_IRQ_GPU 83
 #define WL83_IRQ_SOFT0 120
 #define WL83_ICACHE_BASE 0x00ffe400
 #define WL83_ICACHE_BUSY BIT(30)
@@ -124,6 +125,7 @@ typedef struct WL83Core {
     bool pmu_soft_pending;
     bool ledc_pending;
     bool dcp_pending;
+    bool gpu_pending;
     uint32_t wake_irq;
     uint32_t icfg[32];
     uint32_t l1p_control;
@@ -280,6 +282,8 @@ static int wl83_pending_irq(void *opaque)
                                        (WL83_IRQ_TIMER5 % 8) * 4, 4);
     unsigned dcp_config = extract32(s->icfg[WL83_IRQ_DCP / 8],
                                     (WL83_IRQ_DCP % 8) * 4, 4);
+    unsigned gpu_config = extract32(s->icfg[WL83_IRQ_GPU / 8],
+                                    (WL83_IRQ_GPU % 8) * 4, 4);
 
     if (s->tick_pending && (tick_config & 1)) {
         selected = WL83_IRQ_TICK;
@@ -343,6 +347,11 @@ static int wl83_pending_irq(void *opaque)
         (selected < 0 || (dcp_config >> 1) > priority)) {
         selected = WL83_IRQ_DCP;
         priority = dcp_config >> 1;
+    }
+    if (s->gpu_pending && (gpu_config & 1) &&
+        (selected < 0 || (gpu_config >> 1) > priority)) {
+        selected = WL83_IRQ_GPU;
+        priority = gpu_config >> 1;
     }
 
     for (unsigned bit = 0; bit < 8; bit++) {
@@ -435,6 +444,14 @@ void wl83_core_set_dcp_irq(CPUState *cpu, bool level)
     WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
 
     s->dcp_pending = level;
+    wl83_irq_update(s);
+}
+
+void wl83_core_set_gpu_irq(CPUState *cpu, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    s->gpu_pending = level;
     wl83_irq_update(s);
 }
 
@@ -1197,6 +1214,7 @@ static void wl83_core_reset(void *opaque)
     s->pmu_soft_pending = false;
     s->ledc_pending = false;
     s->dcp_pending = false;
+    s->gpu_pending = false;
     s->wake_irq = 0;
     memset(s->icfg, 0, sizeof(s->icfg));
     s->soft_pending = 0;
