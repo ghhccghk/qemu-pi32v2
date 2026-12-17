@@ -188,6 +188,7 @@ void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, bool spi2_enabled)
         { 0x00fc7c04, 0x30, "wl83-portfusb" },
         { 0x00fc7d04, 0x30, "wl83-porthusb" },
         { 0x00fc6818, 4, "wl83-omap.pa6" },
+        { 0x00fc6884, 4, "wl83-omap.pc1" },
         { 0x00fc68bc, 4, "wl83-omap.pd1" },
         { 0x00fc6c68, 4, "wl83-imap.iic0-scl" },
         { 0x00fc6c6c, 4, "wl83-imap.iic0-sda" },

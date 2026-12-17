@@ -44,6 +44,13 @@ enum {
     UART_RX_PENDING = 1 << 14,
     UART_TX_PENDING = 1 << 15,
     UART_RX_DIRECT = 1 << 5,
+    UART_CON2_NINE_BITS = 1 << 0,
+    UART_CON2_CHECK_ENABLE = 1 << 3,
+    UART_CON2_CHECK_MODE = 3 << 4,
+    UART_CON2_CHECK_CLEAR = 1 << 7,
+    UART_CON2_SMARTCARD = 1 << 9,
+    UART1_CON2_CONFIG = UART_CON2_NINE_BITS | UART_CON2_CHECK_ENABLE |
+                       UART_CON2_CHECK_MODE | UART_CON2_SMARTCARD,
     /* The SDK UART network driver budgets 24 idle counter ticks per us. */
     UART_OT_CLOCK_HZ = 24000000,
 };
@@ -61,6 +68,7 @@ typedef struct WL83UART {
     QEMUTimer *rx_timer;
     uint16_t con0;
     uint16_t con1;
+    uint16_t con2;
     uint16_t baud;
     uint8_t rx_byte;
     bool rx_full;
@@ -245,7 +253,7 @@ static MemTxResult wl83_uart_read(void *opaque, hwaddr addr, uint64_t *value,
         break;
     case UART_CON2:
         if (s->irq_cpu) {
-            *value = 0;
+            *value = s->con2;
             return MEMTX_OK;
         }
         break;
@@ -314,6 +322,9 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
         uint16_t command_mask = UART_TX_PENDING | UART_TX_CLEAR;
         uint16_t pending = s->con0 & UART_TX_PENDING;
 
+        if ((s->con2 & UART_CON2_SMARTCARD) && (value & UART_RX_DMA_ENABLE)) {
+            break;
+        }
         if (value & UART_TX_CLEAR) {
             pending = 0;
         }
@@ -356,7 +367,17 @@ static MemTxResult wl83_uart_write(void *opaque, hwaddr addr, uint64_t value,
         }
         break;
     case UART_CON2:
-        if (s->irq_cpu && !value) {
+        if (s->index == 1 &&
+            !(value & ~(UART1_CON2_CONFIG | UART_CON2_CHECK_CLEAR))) {
+            if ((value & UART_CON2_SMARTCARD) &&
+                (s->con0 & UART_RX_DMA_ENABLE)) {
+                break;
+            }
+            /* The byte chardev carries frames without parity or line errors. */
+            s->con2 = value & UART1_CON2_CONFIG;
+            return MEMTX_OK;
+        }
+        if (s->index == 2 && !value) {
             return MEMTX_OK;
         }
         break;
@@ -391,6 +412,7 @@ static void wl83_uart_reset(void *opaque)
 
     s->con0 = 0;
     s->con1 = 0;
+    s->con2 = 0;
     s->baud = 0;
     s->rx_byte = 0;
     s->rx_full = false;
