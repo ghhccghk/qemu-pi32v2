@@ -170,7 +170,8 @@ static void wl83_gpio_reset(void *opaque)
     qemu_irq_raise(reg->flash_cs);
 }
 
-void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, bool spi2_enabled)
+void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, unsigned spi1_cs_pin,
+                    bool spi2_enabled)
 {
     static const struct {
         hwaddr address;
@@ -229,7 +230,7 @@ void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, bool spi2_enabled)
             reg->cs_mask = BIT(0);
         } else if (registers[i].address == 0x00fc7104) {
             reg->flash_cs = spi1_cs;
-            reg->cs_mask = BIT(1);
+            reg->cs_mask = BIT(spi1_cs_pin);
         }
         memory_region_init_io(&reg->iomem, NULL, &wl83_gpio_ops, reg,
                               registers[i].name, registers[i].size);

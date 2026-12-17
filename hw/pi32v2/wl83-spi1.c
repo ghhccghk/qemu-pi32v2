@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/fifo8.h"
 #include "qemu/log.h"
+#include "chardev/char-fe.h"
 #include "qapi/error.h"
 #include "hw/core/qdev-properties-system.h"
 #include "hw/core/sysbus.h"
@@ -29,6 +31,7 @@ enum {
     SPI1_DONE = BIT(15),
     SPI1_FIFO_ACK = BIT(17) | BIT(20),
     SPI1_FIFO_PENDING = BIT(18) | BIT(21),
+    SPI1_PEER_RX_CAPACITY = 4096,
 };
 
 #define TYPE_WL83_SPI1 "wl83-spi1"
@@ -38,11 +41,14 @@ struct WL83SPI1 {
     SysBusDevice parent_obj;
     MemoryRegion iomem;
     SSIBus *bus;
+    CharFrontend peer;
+    Fifo8 peer_rx;
     CPUState *cpu;
     qemu_irq flash_cs;
     hwaddr ram_base;
     hwaddr ram_size;
     bool selected;
+    bool peer_no_cs;
     uint32_t con;
     uint32_t baud;
     uint32_t adr;
@@ -53,8 +59,46 @@ static void wl83_spi1_cs(void *opaque, int n, int level)
 {
     WL83SPI1 *s = opaque;
 
-    s->selected = !level;
+    s->selected = s->peer_no_cs || !level;
     qemu_set_irq(s->flash_cs, level);
+}
+
+static int wl83_spi1_peer_can_receive(void *opaque)
+{
+    WL83SPI1 *s = opaque;
+
+    return fifo8_num_free(&s->peer_rx);
+}
+
+static void wl83_spi1_peer_receive(void *opaque, const uint8_t *buf, int size)
+{
+    WL83SPI1 *s = opaque;
+
+    fifo8_push_all(&s->peer_rx, buf, size);
+}
+
+static MemTxResult wl83_spi1_peer_transfer(WL83SPI1 *s, uint8_t *buf,
+                                          unsigned count, bool receive)
+{
+    if (receive) {
+        if (fifo8_num_used(&s->peer_rx) < count) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "wl83-spi1: peer RX requires %u buffered bytes\n",
+                          count);
+            return MEMTX_ERROR;
+        }
+        fifo8_peek_buf(&s->peer_rx, buf, count);
+    } else if (qemu_chr_fe_write_all(&s->peer, buf, count) != count) {
+        qemu_log_mask(LOG_GUEST_ERROR, "wl83-spi1: peer TX incomplete\n");
+        return MEMTX_ERROR;
+    }
+    return MEMTX_OK;
+}
+
+static void wl83_spi1_peer_consume(WL83SPI1 *s, unsigned count)
+{
+    fifo8_drop(&s->peer_rx, count);
+    qemu_chr_fe_accept_input(&s->peer);
 }
 
 static void wl83_spi1_update_irq(WL83SPI1 *s)
@@ -85,6 +129,7 @@ static MemTxResult wl83_spi1_dma(WL83SPI1 *s, uint32_t count)
 {
     const MemTxAttrs attrs = { .memory = true };
     bool receive = s->con & SPI1_RX;
+    bool has_peer = qemu_chr_fe_backend_connected(&s->peer);
     g_autofree uint8_t *buffer = NULL;
     MemTxResult result;
 
@@ -104,21 +149,37 @@ static MemTxResult wl83_spi1_dma(WL83SPI1 *s, uint32_t count)
             return result;
         }
     }
-    for (uint32_t i = 0; i < count; i++) {
-        uint8_t byte = ssi_transfer(s->bus, receive ? 0xff : buffer[i]);
+    if (has_peer) {
+        result = wl83_spi1_peer_transfer(s, buffer, count, receive);
+        if (result != MEMTX_OK) {
+            return result;
+        }
+    } else {
+        for (uint32_t i = 0; i < count; i++) {
+            uint8_t byte = ssi_transfer(s->bus, receive ? 0xff : buffer[i]);
 
-        if (receive) {
-            buffer[i] = byte;
+            if (receive) {
+                buffer[i] = byte;
+            }
         }
     }
-    return receive ? dma_memory_write(&address_space_memory, s->adr, buffer,
-                                      count, attrs) : MEMTX_OK;
+    if (!receive) {
+        return MEMTX_OK;
+    }
+    result = dma_memory_write(&address_space_memory, s->adr, buffer, count,
+                              attrs);
+    if (result == MEMTX_OK && has_peer) {
+        wl83_spi1_peer_consume(s, count);
+    }
+    return result;
 }
 
 static MemTxResult wl83_spi1_write(void *opaque, hwaddr addr, uint64_t value,
                                     unsigned size, MemTxAttrs attrs)
 {
     WL83SPI1 *s = opaque;
+    bool has_peer = qemu_chr_fe_backend_connected(&s->peer);
+    MemTxResult result;
 
     switch (addr) {
     case SPI1_CON:
@@ -135,16 +196,34 @@ static MemTxResult wl83_spi1_write(void *opaque, hwaddr addr, uint64_t value,
         return MEMTX_OK;
     }
 
+    /* The SDK sets BUF bit 7 with SPI disabled to configure MOSI idle. */
+    if (has_peer && addr == SPI1_BUF && !(s->con & SPI1_ENABLE)) {
+        s->buf = value;
+        return MEMTX_OK;
+    }
     if (!s->selected || (s->con & (SPI1_ENABLE | SPI1_SLAVE)) != SPI1_ENABLE) {
         qemu_log_mask(LOG_GUEST_ERROR,
-                      "wl83-spi1: transfer requires an enabled master and PA01 CS\n");
+                      "wl83-spi1: transfer requires an enabled and selected master\n");
         return MEMTX_ERROR;
     }
     if (addr == SPI1_BUF) {
-        s->buf = ssi_transfer(s->bus, value & 0xff);
-    } else {
-        MemTxResult result = wl83_spi1_dma(s, value);
+        if (has_peer) {
+            bool receive = s->con & SPI1_RX;
+            uint8_t byte = value;
 
+            result = wl83_spi1_peer_transfer(s, &byte, 1, receive);
+            if (result != MEMTX_OK) {
+                return result;
+            }
+            s->buf = byte;
+            if (receive) {
+                wl83_spi1_peer_consume(s, 1);
+            }
+        } else {
+            s->buf = ssi_transfer(s->bus, value & 0xff);
+        }
+    } else {
+        result = wl83_spi1_dma(s, value);
         if (result != MEMTX_OK) {
             return result;
         }
@@ -180,29 +259,44 @@ static void wl83_spi1_reset(void *opaque)
     s->baud = 0;
     s->adr = 0;
     s->buf = 0;
+    if (qemu_chr_fe_backend_connected(&s->peer)) {
+        fifo8_reset(&s->peer_rx);
+        qemu_chr_fe_accept_input(&s->peer);
+    }
     wl83_spi1_cs(s, 0, 1);
     wl83_spi1_update_irq(s);
 }
 
-qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size)
+qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size,
+                        Chardev *peer, bool peer_no_cs)
 {
     DeviceState *dev = qdev_new(TYPE_WL83_SPI1);
     WL83SPI1 *s = WL83_SPI1(dev);
-    DriveInfo *drive = drive_get(IF_MTD, 0, 1);
-    DeviceState *flash = qdev_new("w25q64");
 
     s->cpu = cpu;
     s->ram_base = ram_base;
     s->ram_size = ram_size;
-    s->bus = ssi_create_bus(dev, "wl83-spi1");
+    s->peer_no_cs = peer_no_cs;
     qdev_init_gpio_in_named(dev, wl83_spi1_cs, SSI_GPIO_CS, 1);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    if (drive) {
-        qdev_prop_set_drive_err(flash, "drive", blk_by_legacy_dinfo(drive),
-                                &error_fatal);
+    if (peer) {
+        fifo8_create(&s->peer_rx, SPI1_PEER_RX_CAPACITY);
+        qemu_chr_fe_init(&s->peer, peer, &error_fatal);
+        qemu_chr_fe_set_handlers(&s->peer, wl83_spi1_peer_can_receive,
+                                 wl83_spi1_peer_receive, NULL, NULL, s,
+                                 NULL, true);
+    } else {
+        DriveInfo *drive = drive_get(IF_MTD, 0, 1);
+        DeviceState *flash = qdev_new("w25q64");
+
+        s->bus = ssi_create_bus(dev, "wl83-spi1");
+        if (drive) {
+            qdev_prop_set_drive_err(flash, "drive", blk_by_legacy_dinfo(drive),
+                                    &error_fatal);
+        }
+        ssi_realize_and_unref(flash, s->bus, &error_fatal);
+        s->flash_cs = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);
     }
-    ssi_realize_and_unref(flash, s->bus, &error_fatal);
-    s->flash_cs = qdev_get_gpio_in_named(flash, SSI_GPIO_CS, 0);
     memory_region_init_io(&s->iomem, OBJECT(dev), &wl83_spi1_ops, s,
                           "wl83-spi1", SPI1_CON1 + 4);
     memory_region_add_subregion(get_system_memory(), SPI1_BASE, &s->iomem);
@@ -210,10 +304,21 @@ qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size)
     return qdev_get_gpio_in_named(dev, SSI_GPIO_CS, 0);
 }
 
+static void wl83_spi1_finalize(Object *obj)
+{
+    WL83SPI1 *s = WL83_SPI1(obj);
+
+    if (qemu_chr_fe_backend_connected(&s->peer)) {
+        qemu_chr_fe_deinit(&s->peer, false);
+        fifo8_destroy(&s->peer_rx);
+    }
+}
+
 static const TypeInfo wl83_spi1_info = {
     .name = TYPE_WL83_SPI1,
     .parent = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(WL83SPI1),
+    .instance_finalize = wl83_spi1_finalize,
 };
 
 static void wl83_spi1_register_types(void)

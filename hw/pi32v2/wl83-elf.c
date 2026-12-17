@@ -130,6 +130,8 @@ struct WL83ELFMachineState {
     bool boot_nor;
     bool nor_tail;
     bool spi1_flash;
+    bool spi1_peer_no_cs;
+    char *spi1_peer;
     char *spi2_peer;
     CanBusState *canbus;
     int lock_owner;
@@ -555,6 +557,15 @@ static void wl83_elf_init(MachineState *machine)
         error_report("wl83-elf: spi1-flash requires -smp 2");
         exit(EXIT_FAILURE);
     }
+    if (s->spi1_peer && (s->spi1_flash || machine->smp.cpus < 2)) {
+        error_report("wl83-elf: spi1-peer requires -smp 2 and conflicts "
+                     "with spi1-flash");
+        exit(EXIT_FAILURE);
+    }
+    if (s->spi1_peer_no_cs && !s->spi1_peer) {
+        error_report("wl83-elf: spi1-peer-no-cs requires spi1-peer");
+        exit(EXIT_FAILURE);
+    }
     if (s->spi2_peer && machine->smp.cpus < 2) {
         error_report("wl83-elf: spi2-peer requires -smp 2");
         exit(EXIT_FAILURE);
@@ -713,9 +724,17 @@ static void wl83_elf_init(MachineState *machine)
                   wl83_elf_regions[WL83_CODE].base, code_size,
                   WL83_VIDEO_DMA_BASE, wl83_elf_regions[WL83_VIDEO].size,
                   WL83_SDRAM_BASE, WL83_SDRAM_DMA_BASE, machine->ram_size);
-    if (s->spi1_flash) {
+    if (s->spi1_flash || s->spi1_peer) {
+        Chardev *peer = s->spi1_peer ? qemu_chr_find(s->spi1_peer) : NULL;
+
+        if (s->spi1_peer && !peer) {
+            error_report("wl83-elf: spi1-peer '%s' was not found",
+                         s->spi1_peer);
+            exit(EXIT_FAILURE);
+        }
         spi1_cs = wl83_spi1_init(s->secondary, wl83_elf_regions[WL83_RAM0].base,
-                                wl83_elf_regions[WL83_RAM0].size);
+                                wl83_elf_regions[WL83_RAM0].size,
+                                peer, s->spi1_peer_no_cs);
     }
     if (s->spi2_peer) {
         Chardev *peer = qemu_chr_find(s->spi2_peer);
@@ -728,7 +747,7 @@ static void wl83_elf_init(MachineState *machine)
         wl83_spi2_init(s->secondary, peer);
     }
     wl83_gpio_init(wl83_spitz_init(&s->nor_flash), spi1_cs,
-                   s->spi2_peer != NULL);
+                   s->spi1_peer ? 0 : 1, s->spi2_peer != NULL);
     s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
                                           s->gpio_inputs_configured,
                                           s->gpio_porta, s->gpio_portc);
@@ -953,6 +972,29 @@ static void wl83_elf_set_spi1_flash(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->spi1_flash = value;
 }
 
+static char *wl83_elf_get_spi1_peer(Object *obj, Error **errp)
+{
+    return g_strdup(WL83_ELF_MACHINE(obj)->spi1_peer);
+}
+
+static void wl83_elf_set_spi1_peer(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    g_free(s->spi1_peer);
+    s->spi1_peer = g_strdup(value);
+}
+
+static bool wl83_elf_get_spi1_peer_no_cs(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->spi1_peer_no_cs;
+}
+
+static void wl83_elf_set_spi1_peer_no_cs(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->spi1_peer_no_cs = value;
+}
+
 static char *wl83_elf_get_spi2_peer(Object *obj, Error **errp)
 {
     return g_strdup(WL83_ELF_MACHINE(obj)->spi2_peer);
@@ -968,6 +1010,7 @@ static void wl83_elf_set_spi2_peer(Object *obj, const char *value, Error **errp)
 
 static void wl83_elf_finalize(Object *obj)
 {
+    g_free(WL83_ELF_MACHINE(obj)->spi1_peer);
     g_free(WL83_ELF_MACHINE(obj)->spi2_peer);
 }
 
@@ -1066,6 +1109,15 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
         "Connect an independent W25Q64 to SPI1 with PA01 chip select");
     object_class_property_add_str(oc, "spi2-peer", wl83_elf_get_spi2_peer,
                                   wl83_elf_set_spi2_peer);
+    object_class_property_add_str(oc, "spi1-peer", wl83_elf_get_spi1_peer,
+                                  wl83_elf_set_spi1_peer);
+    object_class_property_set_description(oc, "spi1-peer",
+                                          "SPI1 byte-stream peer on PA00 CS");
+    object_class_property_add_bool(oc, "spi1-peer-no-cs",
+                                   wl83_elf_get_spi1_peer_no_cs,
+                                   wl83_elf_set_spi1_peer_no_cs);
+    object_class_property_set_description(oc, "spi1-peer-no-cs",
+                                          "Keep the SPI1 byte peer selected");
     object_class_property_set_description(oc, "spi2-peer",
         "Chardev providing input bytes to the SPI2 slave");
     object_class_property_add_link(oc, "canbus", TYPE_CAN_BUS,

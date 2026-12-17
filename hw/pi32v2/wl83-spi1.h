@@ -5,6 +5,7 @@
 #include "hw/core/irq.h"
 #include "system/memory.h"
 
-qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size);
+qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size,
+                        Chardev *peer, bool peer_no_cs);
 
 #endif
