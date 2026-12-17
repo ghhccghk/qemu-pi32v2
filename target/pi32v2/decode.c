@@ -1430,7 +1430,10 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.imm = signed_field(words[2], 16) * 2;
             break;
         }
-        if (words[1] & (insn.op == PI32V2_BEQ_RR ? 0x0e00 : 0x0800)) {
+        if (insn.op == PI32V2_BLES_RR && (words[1] & 0x0e00) == 0x0800) {
+            insn.op = PI32V2_BFULE_RR;
+        } else if (words[1] &
+                   (insn.op == PI32V2_BEQ_RR ? 0x0e00 : 0x0800)) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
