@@ -1762,6 +1762,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_ABS_RR:
+        if (length == 6) {
+            PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
+
+            tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm),
+                                0, MO_LEUL);
+        }
         tcg_gen_abs_i32(regs[insn.rd], regs[insn.rs]);
         /* Clamp the magnitude of INT32_MIN to the signed positive range. */
         tcg_gen_umin_i32(regs[insn.rd], regs[insn.rd], tcg_constant_i32(INT32_MAX));
