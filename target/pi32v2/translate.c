@@ -1174,14 +1174,21 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_LOAD_MULTIPLE:
+    case PI32V2_LOAD_MULTIPLE_PRE:
     case PI32V2_STORE_MULTIPLE: {
         TCGv_i32 addr = tcg_temp_new_i32();
-        bool load = insn.op == PI32V2_LOAD_MULTIPLE;
+        TCGv_i32 base = regs[insn.rs];
+        bool load = insn.op != PI32V2_STORE_MULTIPLE;
         unsigned offset = 0;
 
+        if (insn.op == PI32V2_LOAD_MULTIPLE_PRE) {
+            base = tcg_temp_new_i32();
+            /* A listed base register receives its loaded value. */
+            tcg_gen_subi_i32(base, regs[insn.rs], ctpop16(insn.extra) * 4);
+        }
         for (unsigned reg = 0; reg < PI32V2_NUM_REGS; reg++) {
             if (insn.extra & BIT(reg)) {
-                tcg_gen_addi_i32(addr, regs[insn.rs], offset);
+                tcg_gen_addi_i32(addr, base, offset);
                 if (load) {
                     tcg_gen_qemu_ld_i32(regs[reg], addr, 0, MO_LEUL);
                 } else {

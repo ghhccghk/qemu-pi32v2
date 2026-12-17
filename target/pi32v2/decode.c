@@ -290,6 +290,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xea20, PI32V2_IF_EQ_AND_IMM, 4 },
     { 0xfff0, 0xeb00, PI32V2_LOAD_MULTIPLE, 4 },
     { 0xfff0, 0xeb20, PI32V2_STORE_MULTIPLE, 4 },
+    { 0xfff0, 0xeb40, PI32V2_LOAD_MULTIPLE_PRE, 4 },
     { 0xfff0, 0xec10, PI32V2_IF_GT_RR, 4 },
     { 0xfff0, 0xec90, PI32V2_IF_LE_RR, 4 },
     { 0xfff0, 0xec20, PI32V2_IF_GT_MODIMM, 4 },
@@ -1980,6 +1981,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_STORE_MULTIPLE:
     case PI32V2_LOAD_MULTIPLE:
+    case PI32V2_LOAD_MULTIPLE_PRE:
         insn.rs = first & 15;
         insn.extra = words[1];
         if (insn.op == PI32V2_LOAD_MULTIPLE &&
