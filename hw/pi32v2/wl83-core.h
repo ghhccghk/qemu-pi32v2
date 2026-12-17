@@ -13,6 +13,7 @@ void wl83_core_set_spi2_irq(CPUState *cpu, bool level);
 void wl83_core_set_can_irq(CPUState *cpu, bool level);
 void wl83_core_set_ledc_irq(CPUState *cpu, bool level);
 void wl83_core_set_dcp_irq(CPUState *cpu, bool level);
+void wl83_core_set_dma2d_irq(CPUState *cpu, bool level);
 void wl83_core_set_gpu_irq(CPUState *cpu, bool level);
 
 #endif

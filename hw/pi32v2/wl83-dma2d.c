@@ -5,6 +5,7 @@
 #include "system/address-spaces.h"
 #include "system/dma.h"
 #include "system/reset.h"
+#include "wl83-core.h"
 #include "wl83-dma2d.h"
 
 enum {
@@ -43,6 +44,7 @@ enum {
 
 typedef struct WL83DMA2D {
     MemoryRegion iomem;
+    CPUState *cpu;
     hwaddr ram0_base, ram0_size;
     hwaddr sdram_dma_base, sdram_size;
     uint32_t con, task;
@@ -88,6 +90,11 @@ static MemTxResult dma2d_transfer(WL83DMA2D *s)
                    task[TASK_BG_ORIGIN] || task[TASK_BG_CLUT]))) {
         qemu_log_mask(LOG_UNIMP, "wl83-dma2d: unsupported task at 0x%x\n",
                       s->task);
+        return MEMTX_ERROR;
+    }
+    if (fill && task[TASK_FG_COLOR] > UINT16_MAX) {
+        qemu_log_mask(LOG_UNIMP, "wl83-dma2d: unsupported RGB565 paint color "
+                      "0x%08" PRIx32 "\n", task[TASK_FG_COLOR]);
         return MEMTX_ERROR;
     }
 
@@ -161,6 +168,7 @@ static MemTxResult dma2d_write(void *opaque, hwaddr offset, uint64_t value,
     WL83DMA2D *s = opaque;
     MemTxResult result;
     uint32_t status = s->con & DMA2D_DONE;
+    uint32_t irq_config = value & DMA2D_IRQ_CONFIG;
     const uint32_t valid = DMA2D_CON_CONFIG | DMA2D_START | DMA2D_ACK_MASK |
                            DMA2D_DONE;
 
@@ -182,6 +190,16 @@ static MemTxResult dma2d_write(void *opaque, hwaddr offset, uint64_t value,
     if (value & DMA2D_ACK) {
         status = 0;
     }
+    /*
+     * The SDK enables all five interrupt sources together. The enable bit
+     * for transfer completion in a partial configuration is unknown.
+     */
+    if (irq_config && irq_config != DMA2D_IRQ_CONFIG &&
+        (status || (value & DMA2D_START))) {
+        qemu_log_mask(LOG_UNIMP,
+                      "wl83-dma2d: partial IRQ configuration is unsupported\n");
+        return MEMTX_ERROR;
+    }
     if (value & DMA2D_START) {
         uint32_t clock = address_space_ldl_le(&address_space_memory,
                                               DMA2D_EVA_CON,
@@ -193,11 +211,6 @@ static MemTxResult dma2d_write(void *opaque, hwaddr offset, uint64_t value,
                           "wl83-dma2d: start while disabled\n");
             return MEMTX_ERROR;
         }
-        if (value & DMA2D_IRQ_CONFIG) {
-            qemu_log_mask(LOG_UNIMP,
-                          "wl83-dma2d: IRQ transfers are unsupported\n");
-            return MEMTX_ERROR;
-        }
         result = dma2d_transfer(s);
         if (result != MEMTX_OK) {
             return result;
@@ -205,6 +218,7 @@ static MemTxResult dma2d_write(void *opaque, hwaddr offset, uint64_t value,
         status = DMA2D_DONE;
     }
     s->con = (value & DMA2D_CON_CONFIG) | status;
+    wl83_core_set_dma2d_irq(s->cpu, status && irq_config == DMA2D_IRQ_CONFIG);
     return MEMTX_OK;
 }
 
@@ -221,13 +235,15 @@ static void dma2d_reset(void *opaque)
     WL83DMA2D *s = opaque;
 
     s->con = s->task = 0;
+    wl83_core_set_dma2d_irq(s->cpu, false);
 }
 
-void wl83_dma2d_init(hwaddr ram0_base, hwaddr ram0_size,
+void wl83_dma2d_init(CPUState *cpu, hwaddr ram0_base, hwaddr ram0_size,
                      hwaddr sdram_dma_base, hwaddr sdram_size)
 {
     WL83DMA2D *s = g_new0(WL83DMA2D, 1);
 
+    s->cpu = cpu;
     s->ram0_base = ram0_base;
     s->ram0_size = ram0_size;
     s->sdram_dma_base = sdram_dma_base;

@@ -4,7 +4,7 @@
 
 #include "system/memory.h"
 
-void wl83_dma2d_init(hwaddr ram0_base, hwaddr ram0_size,
+void wl83_dma2d_init(CPUState *cpu, hwaddr ram0_base, hwaddr ram0_size,
                      hwaddr sdram_dma_base, hwaddr sdram_size);
 
 #endif

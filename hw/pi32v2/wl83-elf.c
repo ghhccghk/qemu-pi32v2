@@ -845,7 +845,7 @@ static void wl83_elf_init(MachineState *machine)
         wl83_pwm_init();
     }
     if (s->dma2d_poll) {
-        wl83_dma2d_init(wl83_elf_regions[WL83_RAM0].base,
+        wl83_dma2d_init(boot->cpu, wl83_elf_regions[WL83_RAM0].base,
                         wl83_elf_regions[WL83_RAM0].size,
                         WL83_SDRAM_DMA_BASE, machine->ram_size);
     }
@@ -1476,7 +1476,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
     object_class_property_add_bool(oc, "dma2d-poll", wl83_elf_get_dma2d_poll,
                                    wl83_elf_set_dma2d_poll);
     object_class_property_set_description(oc, "dma2d-poll",
-                                          "Enable WL83 DMA2D RGB565 polling");
+        "Enable WL83 DMA2D RGB565 transfers with polling or SDK IRQ 82");
     object_class_property_add_bool(oc, "gpu-clear", wl83_elf_get_gpu_clear,
                                    wl83_elf_set_gpu_clear);
     object_class_property_set_description(oc, "gpu-clear",
