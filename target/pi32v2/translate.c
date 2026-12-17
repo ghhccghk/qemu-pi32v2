@@ -595,10 +595,11 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 
         if (length == 4) {
             PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
-            TCGv_i32 addr = gen_address(mem);
+            TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                            gen_stack_address(mem.imm) : gen_address(mem);
 
-            /* A fault must precede the pair writeback, even on a tied load. */
-            if (mem.op == PI32V2_ST_W) {
+            /* Use the old memory operands and write back after the access. */
+            if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_W_SP) {
                 tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
             } else {
                 MemOp width = mem.op == PI32V2_LD_BU ? MO_UB :

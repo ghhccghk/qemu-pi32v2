@@ -1317,7 +1317,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
                           (suffix == 0x4008 ||
                            (suffix == 0x6008 && base_pair != dest_pair));
 
-            if (suffix != 0x6000 && suffix != 0x6080 && !narrow) {
+            if (suffix != 0x6000 && suffix != 0x6080 && !narrow &&
+                (words[1] & 0xe0d0) != 0x2080) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
