@@ -131,6 +131,7 @@ struct WL83ELFMachineState {
     bool boot_nor;
     bool nor_tail;
     bool mcpwm_storage;
+    bool sdram_protection_storage;
     bool spi1_flash;
     bool spi1_peer_no_cs;
     char *spi1_peer;
@@ -716,6 +717,9 @@ static void wl83_elf_init(MachineState *machine)
     if (s->mcpwm_storage) {
         wl83_pwm_init();
     }
+    if (s->sdram_protection_storage) {
+        wl83_sdram_protection_storage_init();
+    }
     wl83_can_init(boot->cpu, s->canbus);
     wl83_iic_init();
     wl83_ledc_init(boot->cpu, wl83_elf_regions[WL83_VIDEO].base,
@@ -739,6 +743,7 @@ static void wl83_elf_init(MachineState *machine)
         }
         spi1_cs = wl83_spi1_init(s->secondary, wl83_elf_regions[WL83_RAM0].base,
                                 wl83_elf_regions[WL83_RAM0].size,
+                                WL83_SDRAM_BASE, machine->ram_size,
                                 peer, s->spi1_peer_no_cs);
     }
     if (s->spi2_peer) {
@@ -977,6 +982,17 @@ static void wl83_elf_set_mcpwm_storage(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->mcpwm_storage = value;
 }
 
+static bool wl83_elf_get_sdram_protection_storage(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->sdram_protection_storage;
+}
+
+static void wl83_elf_set_sdram_protection_storage(Object *obj, bool value,
+                                                 Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->sdram_protection_storage = value;
+}
+
 static bool wl83_elf_get_spi1_flash(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->spi1_flash;
@@ -1123,6 +1139,11 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_mcpwm_storage);
     object_class_property_set_description(oc, "mcpwm-storage",
         "Trace MCPWM register storage without emulating PWM output");
+    object_class_property_add_bool(oc, "sdram-protection-storage",
+                                   wl83_elf_get_sdram_protection_storage,
+                                   wl83_elf_set_sdram_protection_storage);
+    object_class_property_set_description(oc, "sdram-protection-storage",
+        "Trace SDRAM protection registers without enforcing permissions");
     object_class_property_add_bool(oc, "spi1-flash", wl83_elf_get_spi1_flash,
                                    wl83_elf_set_spi1_flash);
     object_class_property_set_description(oc, "spi1-flash",

@@ -202,6 +202,28 @@ static void wl83_debug_reset(void *opaque)
     memset(s->words, 0, sizeof(s->words));
 }
 
+static void wl83_debug_map(hwaddr address, unsigned size, const char *name)
+{
+    WL83DebugRegisters *s = g_new0(WL83DebugRegisters, 1);
+
+    memory_region_init_io(&s->iomem, NULL, &wl83_debug_ops, s, name, size);
+    memory_region_add_subregion(get_system_memory(), address, &s->iomem);
+    qemu_register_reset(wl83_debug_reset, s);
+}
+
+void wl83_sdram_protection_storage_init(void)
+{
+    /* Region 6 of TZMPU and region 3 of TZASC are configured by debug_init. */
+    wl83_debug_map(0x00ff0318, 4, "wl83-tzmpu.con6");
+    wl83_debug_map(0x00ff0358, 4, "wl83-tzmpu.cid6");
+    wl83_debug_map(0x00ff0398, 4, "wl83-tzmpu.beg6");
+    wl83_debug_map(0x00ff03d8, 4, "wl83-tzmpu.end6");
+    wl83_debug_map(0x00fe0a0c, 4, "wl83-tzasc.con3");
+    wl83_debug_map(0x00fe0a4c, 4, "wl83-tzasc.rgn3");
+    wl83_debug_map(0x00fe0a8c, 4, "wl83-tzasc.ida3");
+    wl83_debug_map(0x00fe0acc, 4, "wl83-tzasc.idb3");
+}
+
 static void wl83_debug_init(void)
 {
     static const struct {
@@ -228,13 +250,8 @@ static void wl83_debug_init(void)
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {
-        WL83DebugRegisters *s = g_new0(WL83DebugRegisters, 1);
-
-        memory_region_init_io(&s->iomem, NULL, &wl83_debug_ops, s,
-                              registers[i].name, registers[i].size);
-        memory_region_add_subregion(get_system_memory(), registers[i].address,
-                                    &s->iomem);
-        qemu_register_reset(wl83_debug_reset, s);
+        wl83_debug_map(registers[i].address, registers[i].size,
+                       registers[i].name);
     }
 }
 

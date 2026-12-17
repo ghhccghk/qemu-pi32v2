@@ -47,6 +47,8 @@ struct WL83SPI1 {
     qemu_irq flash_cs;
     hwaddr ram_base;
     hwaddr ram_size;
+    hwaddr sdram_base;
+    hwaddr sdram_size;
     bool selected;
     bool peer_no_cs;
     uint32_t con;
@@ -125,6 +127,12 @@ static uint64_t wl83_spi1_read(void *opaque, hwaddr addr, unsigned size)
     }
 }
 
+static bool wl83_spi1_dma_in_range(hwaddr base, hwaddr size,
+                                  hwaddr address, uint32_t count)
+{
+    return address >= base && count <= size && address - base <= size - count;
+}
+
 static MemTxResult wl83_spi1_dma(WL83SPI1 *s, uint32_t count)
 {
     const MemTxAttrs attrs = { .memory = true };
@@ -133,8 +141,11 @@ static MemTxResult wl83_spi1_dma(WL83SPI1 *s, uint32_t count)
     g_autofree uint8_t *buffer = NULL;
     MemTxResult result;
 
-    if (!count || s->adr < s->ram_base ||
-        (uint64_t)s->adr + count > s->ram_base + s->ram_size) {
+    /* The SDK single-wire LCD sender uses its CPU address for frame DMA. */
+    if (!count ||
+        (!wl83_spi1_dma_in_range(s->ram_base, s->ram_size, s->adr, count) &&
+         !(has_peer && !receive &&
+           wl83_spi1_dma_in_range(s->sdram_base, s->sdram_size, s->adr, count)))) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "wl83-spi1: invalid DMA range 0x%x + 0x%x\n",
                       s->adr, count);
@@ -268,6 +279,7 @@ static void wl83_spi1_reset(void *opaque)
 }
 
 qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size,
+                        hwaddr sdram_base, hwaddr sdram_size,
                         Chardev *peer, bool peer_no_cs)
 {
     DeviceState *dev = qdev_new(TYPE_WL83_SPI1);
@@ -276,6 +288,8 @@ qemu_irq wl83_spi1_init(CPUState *cpu, hwaddr ram_base, hwaddr ram_size,
     s->cpu = cpu;
     s->ram_base = ram_base;
     s->ram_size = ram_size;
+    s->sdram_base = sdram_base;
+    s->sdram_size = sdram_size;
     s->peer_no_cs = peer_no_cs;
     qdev_init_gpio_in_named(dev, wl83_spi1_cs, SSI_GPIO_CS, 1);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
