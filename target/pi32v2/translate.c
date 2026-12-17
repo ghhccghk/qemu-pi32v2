@@ -1977,7 +1977,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_FTOI_TRUNC:
     case PI32V2_FTOI_CEIL:
     case PI32V2_FTOI_FLOOR:
-    case PI32V2_FTOU_TRUNC: {
+    case PI32V2_FTOU_TRUNC:
+    case PI32V2_FTOF_TRUNC: {
         TCGv_i32 loaded = NULL;
         PI32V2Insn mem;
 

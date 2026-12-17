@@ -146,6 +146,10 @@ uint32_t HELPER(pi32v2_fp32)(uint32_t op, uint32_t left, uint32_t right)
                                       0, &status);
     case PI32V2_FTOU_TRUNC:
         return left >> 31 ? 0 : float32_to_uint32_round_to_zero(left, &status);
+    case PI32V2_FTOF_TRUNC:
+        set_float_rounding_mode(float_round_to_zero, &status);
+        result = float32_round_to_int(left, &status);
+        break;
     case PI32V2_FADD:
         result = float32_add(left, right, &status);
         break;

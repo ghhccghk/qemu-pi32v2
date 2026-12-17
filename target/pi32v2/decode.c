@@ -376,7 +376,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_FTOI_TRUNC:
     case PI32V2_FTOI_CEIL:
     case PI32V2_FTOI_FLOOR:
-    case PI32V2_FTOU_TRUNC: {
+    case PI32V2_FTOU_TRUNC:
+    case PI32V2_FTOF_TRUNC: {
         static const PI32V2Opcode arithmetic[] = {
             PI32V2_FADD, PI32V2_FSUB, PI32V2_FMUL, PI32V2_FDIV,
         };
@@ -389,7 +390,18 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         bool signed_conversion_op = false;
 
         insn.rd = words[1] >> 12;
-        if (operation == 0x9f || operation == 0x5f) {
+        if (operation == 0xdf) {
+            insn.op = PI32V2_FTOF_TRUNC;
+            insn.rs = (words[1] >> 8) & 15;
+            if (encoding->length == 6) {
+                if ((words[2] & 0xe088) != 0x6000 || (words[2] & 7) == insn.rd) {
+                    insn.op = PI32V2_ILLEGAL;
+                } else {
+                    insn.imm = words[2];
+                }
+            }
+            break;
+        } else if (operation == 0x9f || operation == 0x5f) {
             insn.op = operation == 0x9f ? PI32V2_UTOF : PI32V2_FTOU_TRUNC;
             insn.rs = (words[1] >> 8) & 15;
         } else if (operation == 0x8f) {
