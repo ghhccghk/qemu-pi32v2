@@ -278,6 +278,7 @@ static const struct PI32V2Encoding {
     { 0xfe00, 0xde00, PI32V2_SUB_MEM_W_PAR, 4 },
     { 0xfff0, 0xe910, PI32V2_IF_GE_RR, 4 },
     { 0xfff0, 0xed10, PI32V2_IFS_GE_RR, 4 },
+    { 0xfff0, 0xed90, PI32V2_IFS_LT_RR, 4 },
     { 0xfff0, 0xee10, PI32V2_IFS_GT_RR, 4 },
     { 0xfff0, 0xee90, PI32V2_IFS_LE_RR, 4 },
     { 0xfff0, 0xe990, PI32V2_IF_LT_RR, 4 },
@@ -661,6 +662,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_IF_GE_RR:
     case PI32V2_IFS_GE_RR:
+    case PI32V2_IFS_LT_RR:
     case PI32V2_IFS_GT_RR:
     case PI32V2_IFS_LE_RR:
     case PI32V2_IF_LT_RR:

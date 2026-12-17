@@ -425,6 +425,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IFS_LT_MODIMM:
     case PI32V2_IF_GE_RR:
     case PI32V2_IFS_GE_RR:
+    case PI32V2_IFS_LT_RR:
     case PI32V2_IFS_GT_RR:
     case PI32V2_IFS_LE_RR:
     case PI32V2_IF_LT_RR:
@@ -449,7 +450,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                         insn.op == PI32V2_IFS_LE_RR) ? TCG_COND_LE :
                        (insn.op == PI32V2_IFS_GT_RR ||
                         insn.op == PI32V2_IFS_GT_S12) ? TCG_COND_GT :
-                       (insn.op == PI32V2_IFS_LT_S12 ||
+                       (insn.op == PI32V2_IFS_LT_RR ||
+                        insn.op == PI32V2_IFS_LT_S12 ||
                         insn.op == PI32V2_IFS_LT_MODIMM) ? TCG_COND_LT :
                        (insn.op == PI32V2_IF_LE_U12 ||
                         insn.op == PI32V2_IF_LE_MODIMM ||
@@ -477,7 +479,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             insn.op == PI32V2_IF_LT_RR || insn.op == PI32V2_IFS_GT_RR ||
             insn.op == PI32V2_IF_GT_RR || insn.op == PI32V2_IF_NE_RR ||
             insn.op == PI32V2_IF_EQ_RR || insn.op == PI32V2_IF_LE_RR ||
-            insn.op == PI32V2_IFS_LE_RR) {
+            insn.op == PI32V2_IFS_LE_RR || insn.op == PI32V2_IFS_LT_RR) {
             compare = regs[insn.rd];
         } else if (insn.op == PI32V2_IF_EQ_AND_RR || insn.op == PI32V2_IF_NE_AND_RR) {
             value = tcg_temp_new_i32();
