@@ -164,6 +164,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xe930, PI32V2_IF_GE_U12, 4 },
     { 0xfff0, 0xe920, PI32V2_IF_GE_MODIMM, 4 },
     { 0xfff0, 0xeeb0, PI32V2_IFS_LE_S12, 4 },
+    { 0xfff0, 0xee30, PI32V2_IFS_GT_S12, 4 },
     { 0xfff0, 0xedb0, PI32V2_IFS_LT_S12, 4 },
     { 0xfff0, 0xeda0, PI32V2_IFS_LT_MODIMM, 4 },
     { 0xffff, 0xe864, PI32V2_LOGIC_W_R, 4 },
@@ -1438,6 +1439,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_IFS_GE_S12:
     case PI32V2_IFS_LE_S12:
+    case PI32V2_IFS_GT_S12:
     case PI32V2_IFS_LT_S12:
     case PI32V2_IFS_LT_MODIMM:
     case PI32V2_IF_NE_S12:
@@ -1454,7 +1456,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rs = first & 15;
         insn.imm = words[1] & 0xfff;
         if (insn.op == PI32V2_IFS_GE_S12 || insn.op == PI32V2_IFS_LE_S12 ||
-            insn.op == PI32V2_IFS_LT_S12 ||
+            insn.op == PI32V2_IFS_LT_S12 || insn.op == PI32V2_IFS_GT_S12 ||
             insn.op == PI32V2_IF_NE_S12) {
             insn.imm = signed_field(insn.imm, 12);
         } else if (insn.op == PI32V2_IF_NE_AND_IMM || insn.op == PI32V2_IF_EQ_AND_IMM ||
@@ -1659,6 +1661,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         break;
     case PI32V2_UEXTRA_LD_BU_POST_PAR:
     case PI32V2_UEXTRA_ST_W_SP_PAR:
+    case PI32V2_UEXTRA_ST_W_PAR:
         if (words[1] & 3) {
             insn.op = PI32V2_ILLEGAL;
             break;
@@ -1666,6 +1669,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if ((words[2] & 0xe088) == 0x6008 ||
             (words[2] & 0xe088) == 0x4008) {
             insn.op = PI32V2_UEXTRA_LD_PAR;
+        } else if ((words[2] & 0xe088) == 0x6080) {
+            insn.op = PI32V2_UEXTRA_ST_W_PAR;
         } else if ((words[2] & 0xe0d0) == 0x2080) {
             insn.op = PI32V2_UEXTRA_ST_W_SP_PAR;
         } else if ((words[2] & 0xff80) != 0x0700) {
@@ -1831,7 +1836,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.op = PI32V2_ADD_S14_LD_W_POST_PAR;
         } else if ((words[2] & 0xe088) == 0x6000 ||
                    (words[2] & 0xe088) == 0x4008 ||
-                   (words[2] & 0xe088) == 0x6008) {
+                   (words[2] & 0xe088) == 0x6008 ||
+                   (words[2] & 0xff80) == 0x0700) {
             insn.op = PI32V2_ADD_S14_LD_PAR;
         } else if ((words[2] & 0xe088) != 0x6080 &&
                    (words[2] & 0xe088) != 0x6088 &&

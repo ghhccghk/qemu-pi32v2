@@ -408,6 +408,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_IF_GE_U12:
     case PI32V2_IF_GE_MODIMM:
     case PI32V2_IFS_LE_S12:
+    case PI32V2_IFS_GT_S12:
     case PI32V2_IFS_LT_S12:
     case PI32V2_IFS_LT_MODIMM:
     case PI32V2_IF_GE_RR:
@@ -434,7 +435,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                         insn.op == PI32V2_IFS_GE_RR) ? TCG_COND_GE :
                        (insn.op == PI32V2_IFS_LE_S12 ||
                         insn.op == PI32V2_IFS_LE_RR) ? TCG_COND_LE :
-                       insn.op == PI32V2_IFS_GT_RR ? TCG_COND_GT :
+                       (insn.op == PI32V2_IFS_GT_RR ||
+                        insn.op == PI32V2_IFS_GT_S12) ? TCG_COND_GT :
                        (insn.op == PI32V2_IFS_LT_S12 ||
                         insn.op == PI32V2_IFS_LT_MODIMM) ? TCG_COND_LT :
                        (insn.op == PI32V2_IF_LE_U12 ||
@@ -1277,8 +1279,9 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         TCGv_i32 lhs = tcg_temp_new_i32();
 
         tcg_gen_mov_i32(lhs, regs[insn.rs]);
-        if (load.op == PI32V2_LD_W_POST) {
-            tcg_gen_qemu_ld_i32(value, regs[load.rs], 0, MO_LEUL);
+        if (load.op == PI32V2_LD_W_POST || load.op == PI32V2_LD_BU_POST) {
+            tcg_gen_qemu_ld_i32(value, regs[load.rs], 0,
+                                load.op == PI32V2_LD_BU_POST ? MO_UB : MO_LEUL);
             tcg_gen_addi_i32(regs[load.rs], regs[load.rs], load.imm);
         } else if (load.op != PI32V2_LD_W_SP) {
             MemOp op = load.op == PI32V2_LD_BU ? MO_UB :
@@ -1702,18 +1705,20 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_UEXTRA_LD_BU_POST_PAR:
     case PI32V2_UEXTRA_LD_PAR:
     case PI32V2_UEXTRA_ST_W_SP_PAR:
+    case PI32V2_UEXTRA_ST_W_PAR:
     case PI32V2_SEXTRA: {
         unsigned field_width = insn.extra & 31;
         unsigned width = MIN(field_width, 32 - insn.imm);
         TCGv_i32 src = regs[insn.rs];
 
-        if (insn.op == PI32V2_UEXTRA_ST_W_SP_PAR) {
-            uint16_t words[3] = { insn.extra >> 16 };
-            PI32V2Insn store = pi32v2_decode(words);
+        if (insn.op == PI32V2_UEXTRA_ST_W_SP_PAR ||
+            insn.op == PI32V2_UEXTRA_ST_W_PAR) {
+            PI32V2Insn store = pi32v2_decode((uint16_t[3]) { insn.extra >> 16 });
+            TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
+                            gen_stack_address(store.imm) : gen_address(store);
 
             /* Store the original register before extraction writes back. */
-            tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm),
-                                0, MO_LEUL);
+            tcg_gen_qemu_st_i32(regs[store.rd], addr, 0, MO_LEUL);
         } else if (insn.op == PI32V2_UEXTRA_LD_BU_POST_PAR ||
                    insn.op == PI32V2_UEXTRA_LD_PAR) {
             PI32V2Insn load = pi32v2_decode((uint16_t[3]){ insn.extra >> 16 });
