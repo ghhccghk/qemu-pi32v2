@@ -113,6 +113,7 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xff02, PI32V2_BGE_U12, 6 },
     { 0xffff, 0xff03, PI32V2_BLT_U12, 6 },
     { 0xffff, 0xff08, PI32V2_BGT_U12, 6 },
+    { 0xffff, 0xff0a, PI32V2_BGE_S12, 6 },
     { 0xffff, 0xff60, PI32V2_BEQ_BIT, 6 },
     { 0xffff, 0xff61, PI32V2_BNE_BIT, 6 },
     { 0xffc0, 0xea80, PI32V2_CALL_L, 4 },
@@ -1424,6 +1425,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BGT_S10:
     case PI32V2_BLE_S10:
     case PI32V2_BGE_S10:
+    case PI32V2_BGE_S12:
     case PI32V2_BLT_S10:
         if (encoding->length == 6) {
             insn.rs = words[1] >> 12;

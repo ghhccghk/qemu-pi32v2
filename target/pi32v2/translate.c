@@ -1936,6 +1936,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BGT_S10:
     case PI32V2_BLE_S10:
     case PI32V2_BGE_S10:
+    case PI32V2_BGE_S12:
     case PI32V2_BLT_S10:
     case PI32V2_BLE_MODIMM:
     case PI32V2_BEQ_MODIMM:
@@ -2012,6 +2013,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             cond = TCG_COND_LT;
             break;
         case PI32V2_BGE_S10:
+        case PI32V2_BGE_S12:
             cond = TCG_COND_GE;
             break;
         case PI32V2_BNEZ:
