@@ -1743,10 +1743,11 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 
         if (length == 6) {
             PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.imm });
-            TCGv_i32 addr = gen_address(mem);
+            bool stack = mem.op == PI32V2_LD_W_SP || mem.op == PI32V2_ST_W_SP;
+            TCGv_i32 addr = stack ? gen_stack_address(mem.imm) : gen_address(mem);
 
             /* Access memory using the old registers, before either writeback. */
-            if (mem.op == PI32V2_ST_W) {
+            if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_W_SP) {
                 tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
             } else {
                 loaded = tcg_temp_new_i32();

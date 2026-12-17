@@ -863,8 +863,12 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
 
         if (encoding->length == 6) {
             unsigned suffix = words[2] & 0xe088;
+            unsigned stack_suffix = words[2] & 0xe0d0;
+            bool stack_word = insn.op == PI32V2_SMAX_RRR && signed_op &&
+                              (stack_suffix == 0x2000 || stack_suffix == 0x2080);
 
-            if ((words[1] & 0xe) || (suffix != 0x6000 && suffix != 0x6080)) {
+            if ((words[1] & 0xe) ||
+                (suffix != 0x6000 && suffix != 0x6080 && !stack_word)) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
