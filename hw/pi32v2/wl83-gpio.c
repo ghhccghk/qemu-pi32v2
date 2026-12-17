@@ -170,13 +170,13 @@ static void wl83_gpio_reset(void *opaque)
     qemu_irq_raise(reg->flash_cs);
 }
 
-void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs)
+void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs, bool spi2_enabled)
 {
     static const struct {
         hwaddr address;
         unsigned size;
         const char *name;
-        bool spi1_only;
+        unsigned spi_port;
     } registers[] = {
         /* WL83.h: OUT through SPL, plus CON for the USB banks. */
         { 0x00fc7104, 0x2c, "wl83-porta" },
@@ -204,15 +204,19 @@ void wl83_gpio_init(qemu_irq flash_cs, qemu_irq spi1_cs)
         { 0x00fc6918, 4, "wl83-omap.pe8" },
         { 0x00fc692c, 4, "wl83-omap.pe13" },
         { 0x00fc6930, 4, "wl83-omap.pe14" },
-        { 0x00fc6c48, 4, "wl83-imap.spi1-clk", true },
-        { 0x00fc6c4c, 4, "wl83-imap.spi1-da0", true },
-        { 0x00fc6c50, 4, "wl83-imap.spi1-da1", true },
+        { 0x00fc6c48, 4, "wl83-imap.spi1-clk", 1 },
+        { 0x00fc6c4c, 4, "wl83-imap.spi1-da0", 1 },
+        { 0x00fc6c50, 4, "wl83-imap.spi1-da1", 1 },
+        { 0x00fc6c5c, 4, "wl83-imap.spi2-clk", 2 },
+        { 0x00fc6c60, 4, "wl83-imap.spi2-da0", 2 },
+        { 0x00fc6c64, 4, "wl83-imap.spi2-da1", 2 },
     };
 
     for (size_t i = 0; i < ARRAY_SIZE(registers); i++) {
         WL83GPIORegister *reg;
 
-        if (registers[i].spi1_only && !spi1_cs) {
+        if ((registers[i].spi_port == 1 && !spi1_cs) ||
+            (registers[i].spi_port == 2 && !spi2_enabled)) {
             continue;
         }
         reg = g_new0(WL83GPIORegister, 1);

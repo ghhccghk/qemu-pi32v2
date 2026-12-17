@@ -8,6 +8,7 @@
 #include "qemu/units.h"
 #include "elf.h"
 #include "exec/target_page.h"
+#include "chardev/char.h"
 #include "qapi/error.h"
 #include "qapi/qapi-builtin-type-infos.h"
 #include "qapi/qapi-builtin-visit.h"
@@ -28,6 +29,7 @@
 #include "wl83-p33.h"
 #include "wl83-spitz.h"
 #include "wl83-spi1.h"
+#include "wl83-spi2.h"
 #include "wl83-nor.h"
 #include "wl83-uart.h"
 
@@ -126,6 +128,7 @@ struct WL83ELFMachineState {
     bool boot_nor;
     bool nor_tail;
     bool spi1_flash;
+    char *spi2_peer;
     int lock_owner;
 };
 
@@ -549,6 +552,10 @@ static void wl83_elf_init(MachineState *machine)
         error_report("wl83-elf: spi1-flash requires -smp 2");
         exit(EXIT_FAILURE);
     }
+    if (s->spi2_peer && machine->smp.cpus < 2) {
+        error_report("wl83-elf: spi2-peer requires -smp 2");
+        exit(EXIT_FAILURE);
+    }
     if (machine->ram_size > WL83_SDRAM_DMA_BASE - WL83_SDRAM_BASE) {
         error_report("wl83-elf: SDRAM would overlap its non-cached alias");
         exit(EXIT_FAILURE);
@@ -706,7 +713,18 @@ static void wl83_elf_init(MachineState *machine)
         spi1_cs = wl83_spi1_init(s->secondary, wl83_elf_regions[WL83_RAM0].base,
                                 wl83_elf_regions[WL83_RAM0].size);
     }
-    wl83_gpio_init(wl83_spitz_init(&s->nor_flash), spi1_cs);
+    if (s->spi2_peer) {
+        Chardev *peer = qemu_chr_find(s->spi2_peer);
+
+        if (!peer) {
+            error_report("wl83-elf: spi2-peer '%s' was not found",
+                         s->spi2_peer);
+            exit(EXIT_FAILURE);
+        }
+        wl83_spi2_init(s->secondary, peer);
+    }
+    wl83_gpio_init(wl83_spitz_init(&s->nor_flash), spi1_cs,
+                   s->spi2_peer != NULL);
     s->gpio_inputs = wl83_gpio_inputs_init(wl83_timer5_init(boot->cpu, s->secondary),
                                           s->gpio_inputs_configured,
                                           s->gpio_porta, s->gpio_portc);
@@ -931,6 +949,24 @@ static void wl83_elf_set_spi1_flash(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->spi1_flash = value;
 }
 
+static char *wl83_elf_get_spi2_peer(Object *obj, Error **errp)
+{
+    return g_strdup(WL83_ELF_MACHINE(obj)->spi2_peer);
+}
+
+static void wl83_elf_set_spi2_peer(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    g_free(s->spi2_peer);
+    s->spi2_peer = g_strdup(value);
+}
+
+static void wl83_elf_finalize(Object *obj)
+{
+    g_free(WL83_ELF_MACHINE(obj)->spi2_peer);
+}
+
 static void wl83_elf_set_xip_entry(Object *obj, const char *value, Error **errp)
 {
     WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
@@ -1024,12 +1060,17 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_spi1_flash);
     object_class_property_set_description(oc, "spi1-flash",
         "Connect an independent W25Q64 to SPI1 with PA01 chip select");
+    object_class_property_add_str(oc, "spi2-peer", wl83_elf_get_spi2_peer,
+                                  wl83_elf_set_spi2_peer);
+    object_class_property_set_description(oc, "spi2-peer",
+        "Chardev providing input bytes to the SPI2 slave");
 }
 
 static const TypeInfo wl83_elf_machine_type = {
     .name = TYPE_WL83_ELF_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(WL83ELFMachineState),
+    .instance_finalize = wl83_elf_finalize,
     .class_init = wl83_elf_class_init,
 };
 
