@@ -1961,6 +1961,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
                    (words[2] & 0xe088) == 0x6000) {
             insn.op = PI32V2_OR_IMM_LD_W_PAR;
         } else if (insn.op == PI32V2_MUL_IMM_ST_W_PAR &&
+                   (words[2] & 0xe088) == 0x4008) {
+            insn.op = PI32V2_MUL_IMM_LD_BU_PAR;
+        } else if (insn.op == PI32V2_MUL_IMM_ST_W_PAR &&
                    (words[2] & 0xe088) == 0x6000) {
             insn.op = PI32V2_MUL_IMM_LD_W_PAR;
         } else if (insn.op == PI32V2_ADD_MODIMM_ST_W_PAR &&
@@ -2070,6 +2073,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_REP_ST_B_POST:
     case PI32V2_REP_COPY_POST_LONG_LOAD:
     case PI32V2_UEXTRA_LD_PAR:
+    case PI32V2_MUL_IMM_LD_BU_PAR:
     case PI32V2_MUL_IMM_LD_W_PAR:
     case PI32V2_AND_RRR_LD_SP_PAR:
     case PI32V2_DIV_S_LD_SP_PAR:

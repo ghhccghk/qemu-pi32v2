@@ -349,6 +349,7 @@ typedef enum PI32V2Opcode {
     PI32V2_LOAD_MULTIPLE_PRE,
     PI32V2_AND_IMM_LD_HU_PAR,
     PI32V2_OR_IMM_LD_BU_PAR,
+    PI32V2_MUL_IMM_LD_BU_PAR,
 } PI32V2Opcode;
 
 typedef enum PI32V2PairShift {

@@ -1776,17 +1776,19 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         break;
     }
+    case PI32V2_MUL_IMM_LD_BU_PAR:
     case PI32V2_MUL_IMM_LD_W_PAR:
     case PI32V2_MUL_LD_W_PAR: {
         PI32V2Insn load = pi32v2_decode((uint16_t[3]) { insn.extra });
         TCGv_i32 product = tcg_temp_new_i32();
 
-        if (insn.op == PI32V2_MUL_IMM_LD_W_PAR) {
-            tcg_gen_muli_i32(product, regs[insn.rs], insn.imm);
-        } else {
+        if (insn.op == PI32V2_MUL_LD_W_PAR) {
             tcg_gen_mul_i32(product, regs[insn.rd], regs[insn.rs]);
+        } else {
+            tcg_gen_muli_i32(product, regs[insn.rs], insn.imm);
         }
-        tcg_gen_qemu_ld_i32(regs[load.rd], gen_address(load), 0, MO_LEUL);
+        tcg_gen_qemu_ld_i32(regs[load.rd], gen_address(load), 0,
+                            load.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
         tcg_gen_mov_i32(regs[insn.rd], product);
         goto set_nz;
     }
