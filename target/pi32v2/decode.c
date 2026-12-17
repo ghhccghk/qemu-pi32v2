@@ -1029,6 +1029,21 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_REP_COPY_POST_LONG_STORE: {
         PI32V2Insn store;
 
+        if ((words[1] & 0xfffe) == 0xeed0 &&
+            (words[3] & 0xff80) == 0x0780) {
+            PI32V2Insn load = pi32v2_decode(words + 1);
+            unsigned dest = (words[3] >> 4) & 7;
+
+            if ((words[3] & 7) != load.rd || load.rd == load.rs ||
+                dest == load.rd || dest == load.rs) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            insn = load;
+            insn.op = PI32V2_REP_COPY_POST_LONG_LOAD;
+            insn.extra = ((low + 1) << 16) | words[3];
+            break;
+        }
         if (!(((words[1] & 0xff80) == 0x0500 &&
                (words[2] & 0xfff8) == 0xecd8 && (words[3] & 3) == 1) ||
               ((words[1] & 0xff80) == 0x0700 &&
@@ -2016,6 +2031,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_ST_H_HI_POST:
     case PI32V2_REP_ST_H_POST:
     case PI32V2_REP_ST_B_POST:
+    case PI32V2_REP_COPY_POST_LONG_LOAD:
     case PI32V2_UEXTRA_LD_PAR:
     case PI32V2_MUL_IMM_LD_W_PAR:
     case PI32V2_AND_RRR_LD_SP_PAR:

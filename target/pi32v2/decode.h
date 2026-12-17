@@ -340,6 +340,7 @@ typedef enum PI32V2Opcode {
     PI32V2_UEXTRA_ST_PAR,
     PI32V2_IFS_GT_S12,
     PI32V2_ST_D_POST,
+    PI32V2_REP_COPY_POST_LONG_LOAD,
 } PI32V2Opcode;
 
 typedef enum PI32V2PairShift {

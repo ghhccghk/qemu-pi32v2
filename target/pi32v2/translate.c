@@ -128,6 +128,18 @@ static void gen_load_post(PI32V2Insn insn, MemOp op)
     }
 }
 
+static void gen_rep_copy_post(PI32V2Insn load, PI32V2Insn store,
+                              unsigned count, MemOp size)
+{
+    TCGv_i32 base = regs[store.rs];
+
+    for (unsigned i = 0; i < count; i++) {
+        gen_load_post(load, size);
+        tcg_gen_qemu_st_i32(regs[store.rd], base, 0, size);
+        tcg_gen_addi_i32(base, base, store.imm);
+    }
+}
+
 static void gen_load_pre(PI32V2Insn insn, TCGv_i32 addr, MemOp op)
 {
     tcg_gen_qemu_ld_i32(regs[insn.rd], addr, 0, op);
@@ -1059,7 +1071,6 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             pi32v2_decode((uint16_t[3]) { insn.extra >> 16 }) :
             (PI32V2Insn){ .rd = insn.rd, .rs = insn.rs,
                           .imm = (int16_t)(insn.extra >> 16) };
-        TCGv_i32 base = regs[store.rs];
         MemOp size;
 
         switch (load.op) {
@@ -1076,11 +1087,13 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             g_assert_not_reached();
         }
 
-        for (unsigned i = 0; i < insn.imm; i++) {
-            gen_load_post(load, size);
-            tcg_gen_qemu_st_i32(regs[store.rd], base, 0, size);
-            tcg_gen_addi_i32(base, base, store.imm);
-        }
+        gen_rep_copy_post(load, store, insn.imm, size);
+        break;
+    }
+    case PI32V2_REP_COPY_POST_LONG_LOAD: {
+        PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra & 0xffff });
+
+        gen_rep_copy_post(insn, store, insn.extra >> 16, MO_UB);
         break;
     }
     case PI32V2_REP_ADD_ST_W: {
