@@ -1656,8 +1656,11 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                             2 : insn.imm >> 16;
 
         /* Both operations read the original registers. Commit after access. */
-        if (mem.op == PI32V2_ST_W) {
-            tcg_gen_qemu_st_i32(regs[mem.rd], gen_address(mem), 0, MO_LEUL);
+        if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_W_SP) {
+            TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                            gen_stack_address(mem.imm) : gen_address(mem);
+
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
         } else {
             TCGv_i32 addr = mem.op == PI32V2_LD_W_SP ?
                             gen_stack_address(mem.imm) : gen_address(mem);
