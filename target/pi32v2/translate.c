@@ -2121,6 +2121,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BNE_MODIMM:
     case PI32V2_BLT_MODIMM:
     case PI32V2_BGE_MODIMM:
+    case PI32V2_BGES_MODIMM:
+    case PI32V2_BLTS_MODIMM:
     case PI32V2_BEQ_BIT:
     case PI32V2_BNE_BIT:
     case PI32V2_BNE_AND_RR:
@@ -2191,10 +2193,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             cond = TCG_COND_LE;
             break;
         case PI32V2_BLT_S10:
+        case PI32V2_BLTS_MODIMM:
             cond = TCG_COND_LT;
             break;
         case PI32V2_BGE_S10:
         case PI32V2_BGE_S12:
+        case PI32V2_BGES_MODIMM:
             cond = TCG_COND_GE;
             break;
         case PI32V2_BNEZ:

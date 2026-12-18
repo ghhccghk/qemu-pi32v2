@@ -105,6 +105,8 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xff4c, PI32V2_BGTS_RR, 6 },
     { 0xffff, 0xff4d, PI32V2_BLES_RR, 6 },
     { 0xffff, 0xff29, PI32V2_BLE_MODIMM, 6 },
+    { 0xffff, 0xff2a, PI32V2_BGES_MODIMM, 6 },
+    { 0xffff, 0xff2b, PI32V2_BLTS_MODIMM, 6 },
     { 0xffff, 0xff20, PI32V2_BEQ_MODIMM, 6 },
     { 0xffff, 0xff21, PI32V2_BNE_MODIMM, 6 },
     { 0xffff, 0xff23, PI32V2_BLT_MODIMM, 6 },
@@ -885,6 +887,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_BNE_MODIMM:
     case PI32V2_BLT_MODIMM:
     case PI32V2_BGE_MODIMM:
+    case PI32V2_BGES_MODIMM:
+    case PI32V2_BLTS_MODIMM:
         insn.rs = words[1] >> 12;
         insn.extra = modified_immediate(words[1] & 0xfff);
         insn.imm = signed_field(words[2], 16) * 2;

@@ -372,6 +372,8 @@ typedef enum PI32V2Opcode {
     PI32V2_LD_BU_POST_REG,
     PI32V2_OR_RR_LD_W_PAR,
     PI32V2_ADD_MODIMM_ST_B_PAR,
+    PI32V2_BGES_MODIMM,
+    PI32V2_BLTS_MODIMM,
 } PI32V2Opcode;
 
 typedef enum PI32V2PairShift {
