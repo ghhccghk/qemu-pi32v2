@@ -1254,6 +1254,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_EXT_B_U_LD_W_PAR:
     case PI32V2_EXT_B_U_LD_W_SP_PAR:
     case PI32V2_OR_RR_ST_SP_PAR:
+    case PI32V2_OR_RR_LD_W_PAR:
     case PI32V2_OR_RR_LD_W_SP_PAR:
         if (insn.op == PI32V2_EXT_B_U_ST_SP_PAR &&
             (words[1] & 0xe088) == 0x4008) {
@@ -1274,6 +1275,11 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         } else if (insn.op == PI32V2_OR_RR_ST_SP_PAR &&
                    (words[1] & 0xe088) == 0x4008) {
             insn.op = PI32V2_OR_RR_LD_BU_PAR;
+        } else if (insn.op == PI32V2_OR_RR_ST_SP_PAR &&
+                   (words[1] & 0xe088) == 0x6000 &&
+                   (words[1] & 7) != (first & 7)) {
+            /* Result priority for a shared destination is unverified. */
+            insn.op = PI32V2_OR_RR_LD_W_PAR;
         } else if (insn.op == PI32V2_OR_RR_ST_SP_PAR &&
                    (words[1] & 0xe0d0) == 0x2000) {
             insn.op = PI32V2_OR_RR_LD_W_SP_PAR;
