@@ -1734,7 +1734,12 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     }
     case PI32V2_ABS_RR:
         if (encoding->length == 6) {
-            if ((words[1] & 0xff) || (words[2] & 0xe0d0) != 0x2080) {
+            unsigned suffix = words[2] & 0xe088;
+            bool store = suffix == 0x6080 || (words[2] & 0xe0d0) == 0x2080;
+            /* Writeback priority for two writes to the same GPR is unknown. */
+            bool load = suffix == 0x6000 && (words[2] & 7) != (words[1] >> 12);
+
+            if ((words[1] & 0xff) || (!store && !load)) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }

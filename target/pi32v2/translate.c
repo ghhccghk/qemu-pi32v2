@@ -1849,17 +1849,31 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         break;
     }
-    case PI32V2_ABS_RR:
-        if (length == 6) {
-            PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
+    case PI32V2_ABS_RR: {
+        TCGv_i32 loaded = NULL;
+        unsigned load_reg = 0;
 
-            tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm),
-                                0, MO_LEUL);
+        if (length == 6) {
+            PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
+            TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                            gen_stack_address(mem.imm) : gen_address(mem);
+
+            if (mem.op == PI32V2_LD_W) {
+                loaded = tcg_temp_new_i32();
+                load_reg = mem.rd;
+                tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            } else {
+                tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            }
         }
         tcg_gen_abs_i32(regs[insn.rd], regs[insn.rs]);
         /* Clamp the magnitude of INT32_MIN to the signed positive range. */
         tcg_gen_umin_i32(regs[insn.rd], regs[insn.rd], tcg_constant_i32(INT32_MAX));
+        if (loaded) {
+            tcg_gen_mov_i32(regs[load_reg], loaded);
+        }
         break;
+    }
     case PI32V2_AND_RR_ST_W_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
 
