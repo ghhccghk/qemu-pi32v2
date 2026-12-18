@@ -1862,13 +1862,13 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_and_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         goto set_nz;
     }
-    case PI32V2_AND_RR_LD_SP_PAR:
+    case PI32V2_AND_RR_MEM_PAR:
     case PI32V2_AND_RRR_LD_SP_PAR:
     case PI32V2_LOGIC_RRR_W_PAR: {
         uint16_t suffix = insn.imm;
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ suffix });
         TCGv_i32 loaded = NULL;
-        unsigned selector = insn.op == PI32V2_AND_RR_LD_SP_PAR ?
+        unsigned selector = insn.op == PI32V2_AND_RR_MEM_PAR ?
                             2 : insn.imm >> 16;
 
         /* Both operations read the original registers. Commit after access. */
