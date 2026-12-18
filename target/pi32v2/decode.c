@@ -238,6 +238,7 @@ static const struct PI32V2Encoding {
     { 0xfe00, 0x1c00, PI32V2_ADD_RRR, 2 },
     { 0xfe00, 0x1e00, PI32V2_SUB_RRR, 2 },
     { 0xff88, 0x1a00, PI32V2_LSL_RRR, 2 },
+    { 0xff88, 0xda00, PI32V2_SHIFT_RRR_MEM_PAR, 4 },
     { 0xff00, 0xdb00, PI32V2_MUL_RR_MEM_W_PAR, 4 },
     { 0xffff, 0xe1c8, PI32V2_LSR_RRR, 4 },
     { 0xffff, 0xf1c8, PI32V2_SHIFT_RRR_MEM_PAR, 6 },
@@ -633,6 +634,16 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         if (encoding->length == 2) {
             insn.rd = insn.rs = first & 7;
             insn.extra = mid;
+            break;
+        }
+        if (insn.op == PI32V2_SHIFT_RRR_MEM_PAR && encoding->length == 4) {
+            if ((words[1] & 0xe088) != 0x6080) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
+            insn.rd = insn.rs = first & 7;
+            insn.imm = mid;
+            insn.extra = ((uint32_t)PI32V2_LSL_RRR << 16) | words[1];
             break;
         }
         selector = words[1] & 15;
