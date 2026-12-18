@@ -1089,18 +1089,23 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_HS_POST:
         gen_load_post(insn, MO_LESW);
         break;
+    case PI32V2_LD_BU_POST_REG:
     case PI32V2_LD_HU_POST_REG:
     case PI32V2_LD_HS_POST_REG: {
         TCGv_i32 base = regs[insn.rs];
         TCGv_i32 dest = regs[insn.rd];
         TCGv_i32 updated = NULL;
+        MemOp op = MO_UB;
+
+        if (insn.op != PI32V2_LD_BU_POST_REG) {
+            op = insn.op == PI32V2_LD_HS_POST_REG ? MO_LESW : MO_LEUW;
+        }
 
         if (insn.rd != insn.rs) {
             updated = tcg_temp_new_i32();
             tcg_gen_add_i32(updated, base, regs[insn.extra]);
         }
-        tcg_gen_qemu_ld_i32(dest, base, 0,
-                            insn.op == PI32V2_LD_HS_POST_REG ? MO_LESW : MO_LEUW);
+        tcg_gen_qemu_ld_i32(dest, base, 0, op);
         if (updated) {
             tcg_gen_mov_i32(base, updated);
         }
