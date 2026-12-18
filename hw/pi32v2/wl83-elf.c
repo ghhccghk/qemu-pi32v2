@@ -26,6 +26,7 @@
 #include "wl83-crc.h"
 #include "wl83-dcp.h"
 #include "wl83-dma2d.h"
+#include "wl83-dmm.h"
 #include "wl83-gpcnt.h"
 #include "wl83-gpio.h"
 #include "wl83-gpu.h"
@@ -149,6 +150,7 @@ struct WL83ELFMachineState {
     bool gpcnt_capture;
     bool dma2d_poll;
     bool gpu_clear;
+    bool dmm_config;
     bool sdram_protection_storage;
     bool spi1_flash;
     bool spi1_peer_no_cs;
@@ -856,6 +858,9 @@ static void wl83_elf_init(MachineState *machine)
                       wl83_elf_regions[WL83_RAM0].size,
                       WL83_SDRAM_DMA_BASE, machine->ram_size);
     }
+    if (s->dmm_config) {
+        wl83_dmm_init();
+    }
     if (s->sdram_protection_storage) {
         wl83_sdram_protection_storage_init();
     }
@@ -1292,6 +1297,16 @@ static void wl83_elf_set_gpu_clear(Object *obj, bool value, Error **errp)
     WL83_ELF_MACHINE(obj)->gpu_clear = value;
 }
 
+static bool wl83_elf_get_dmm_config(Object *obj, Error **errp)
+{
+    return WL83_ELF_MACHINE(obj)->dmm_config;
+}
+
+static void wl83_elf_set_dmm_config(Object *obj, bool value, Error **errp)
+{
+    WL83_ELF_MACHINE(obj)->dmm_config = value;
+}
+
 static bool wl83_elf_get_gpcnt_capture(Object *obj, Error **errp)
 {
     return WL83_ELF_MACHINE(obj)->gpcnt_capture;
@@ -1501,6 +1516,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                    wl83_elf_set_gpu_clear);
     object_class_property_set_description(oc, "gpu-clear",
         "Enable the synchronous WL83 GPU RGB565 window clear model");
+    object_class_property_add_bool(oc, "dmm-config", wl83_elf_get_dmm_config,
+                                   wl83_elf_set_dmm_config);
+    object_class_property_set_description(oc, "dmm-config",
+        "Enable WL83 DMM configuration register storage while scanout is off");
     object_class_property_add_bool(oc, "mcpwm-storage",
                                    wl83_elf_get_mcpwm_storage,
                                    wl83_elf_set_mcpwm_storage);

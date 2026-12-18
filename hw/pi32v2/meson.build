@@ -6,5 +6,5 @@ pi32v2_hw_ss.add(when: 'CONFIG_PI32V2_TEST',
                                 'wl83-iic.c', 'wl83-ledc.c', 'wl83-pwm.c',
                                 'wl83-spitz.c', 'wl83-spi1.c', 'wl83-spi2.c',
                                 'wl83-nor.c', 'wl83-can.c', 'wl83-dma2d.c',
-                                'wl83-gpu.c', 'wl83-gpcnt.c'))
+                                'wl83-gpu.c', 'wl83-gpcnt.c', 'wl83-dmm.c'))
 hw_arch += {'pi32v2': pi32v2_hw_ss}
