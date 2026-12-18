@@ -1912,6 +1912,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         goto set_nz;
     }
+    case PI32V2_SUB_RRR_LD_BU_PAR:
     case PI32V2_SUB_MEM_W_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 loaded = tcg_temp_new_i32();
@@ -1919,10 +1920,11 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         if (mem.op == PI32V2_ST_W) {
             tcg_gen_qemu_st_i32(regs[mem.rd], gen_address(mem), 0, MO_LEUL);
         } else {
-            tcg_gen_qemu_ld_i32(loaded, gen_address(mem), 0, MO_LEUL);
+            tcg_gen_qemu_ld_i32(loaded, gen_address(mem), 0,
+                                mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
         }
         gen_add_sub(regs[insn.rd], regs[insn.rs], regs[insn.imm], true);
-        if (mem.op == PI32V2_LD_W && mem.rd != insn.rd) {
+        if (mem.op != PI32V2_ST_W && mem.rd != insn.rd) {
             tcg_gen_mov_i32(regs[mem.rd], loaded);
         }
         break;
