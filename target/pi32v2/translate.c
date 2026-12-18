@@ -1524,19 +1524,22 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_ADD_RR_ST_W_PAR:
     case PI32V2_ADD_MODIMM_ST_W_PAR:
+    case PI32V2_ADD_MODIMM_ST_B_PAR:
     case PI32V2_MUL_IMM_ST_W_PAR:
     case PI32V2_OR_IMM_ST_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
         TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
                         gen_stack_address(store.imm) : gen_address(store);
+        MemOp size = store.op == PI32V2_ST_H ? MO_LEUW :
+                     store.op == PI32V2_ST_B ? MO_UB : MO_LEUL;
 
-        tcg_gen_qemu_st_i32(regs[store.rd], addr, 0,
-                            store.op == PI32V2_ST_H ? MO_LEUW : MO_LEUL);
+        tcg_gen_qemu_st_i32(regs[store.rd], addr, 0, size);
         if (insn.op == PI32V2_ADD_RR_ST_W_PAR) {
             gen_add(regs[insn.rd], regs[insn.rd], regs[insn.rs]);
             break;
         }
-        if (insn.op == PI32V2_ADD_MODIMM_ST_W_PAR) {
+        if (insn.op == PI32V2_ADD_MODIMM_ST_W_PAR ||
+            insn.op == PI32V2_ADD_MODIMM_ST_B_PAR) {
             gen_add(regs[insn.rd], regs[insn.rs], tcg_constant_i32(insn.imm));
             break;
         }
