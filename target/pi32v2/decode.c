@@ -944,13 +944,15 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         unsigned selector = words[1] & 15;
         unsigned suffix = words[2] & 0xe088;
         bool byte_load = suffix == 0x4008 && (words[2] & 7) != (words[1] >> 12);
-        bool or_stack_store = selector == 0 && (words[2] & 0xe0d0) == 0x2080;
+        unsigned stack_suffix = words[2] & 0xe0d0;
+        bool or_stack_word = selector == 0 &&
+                             (stack_suffix == 0x2000 || stack_suffix == 0x2080);
 
-        if (selector == 2 && (words[2] & 0xe0d0) == 0x2000) {
+        if (selector == 2 && stack_suffix == 0x2000) {
             insn.op = PI32V2_AND_RRR_LD_SP_PAR;
         } else if (selector > 3 ||
                    (suffix != 0x6000 && suffix != 0x6080 && !byte_load &&
-                    !or_stack_store)) {
+                    !or_stack_word)) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
@@ -1695,7 +1697,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         unsigned suffix = words[2] & 0xe088;
         PI32V2Opcode shift = immediate_shifts[(words[1] >> 10) & 3];
 
-        if (!(words[1] & 0x0200) && (suffix == 0x6000 || suffix == 0x6080)) {
+        if (!(words[1] & 0x0200) &&
+            (suffix == 0x6000 || suffix == 0x6080 ||
+             (words[2] & 0xe0d0) == 0x2080)) {
             insn.op = PI32V2_SHIFT_IMM_W_PAR;
             /* Preserve the short memory halfword below the shift opcode. */
             insn.extra = ((uint32_t)shift << 16) | words[2];
@@ -1759,7 +1763,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             unsigned data_reg = words[2] & 7;
             unsigned base_pair = (words[2] >> 4) & 6;
             unsigned shift = (words[1] >> 10) & 3;
-            bool word = mem_form == 0x6080 ||
+            bool stack_store = shift == PI32V2_PAIR_LSL &&
+                               (words[2] & 0xe0d0) == 0x2080;
+            bool word = stack_store || mem_form == 0x6080 ||
                         (mem_form == 0x6000 && data_reg != low_reg + 1);
             /* These SDK narrow pairs use independent memory operands. */
             bool narrow = (data_reg & 6) != low_reg && base_pair != low_reg &&

@@ -871,10 +871,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_SHIFT_PAIR_IMM_MEM_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
-        TCGv_i32 addr = gen_address(mem);
+        TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                        gen_stack_address(mem.imm) : gen_address(mem);
 
         /* Use the old address and store data before the shift writes back. */
-        if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_B) {
+        if (mem.op == PI32V2_ST_W || mem.op == PI32V2_ST_W_SP ||
+            mem.op == PI32V2_ST_B) {
             tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
                                 mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
         } else {
@@ -893,7 +895,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LSR_IMM_ST_B_PAR:
     case PI32V2_SHIFT_IMM_W_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ (uint16_t)insn.extra });
-        TCGv_i32 addr = gen_address(mem);
+        TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+                        gen_stack_address(mem.imm) : gen_address(mem);
         TCGv_i32 loaded = NULL;
 
         insn.op = insn.op == PI32V2_LSR_IMM_ST_B_PAR ?
@@ -904,7 +907,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
         } else {
             tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
-                                mem.op == PI32V2_ST_W ? MO_LEUL : MO_UB);
+                                mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
         }
         gen_shift(insn);
         if (loaded && mem.rd != insn.rd) {
