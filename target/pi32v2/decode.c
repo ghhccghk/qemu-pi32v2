@@ -1865,7 +1865,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             break;
         }
         if ((words[2] & 0xe080) == 0x6000 ||
-            (words[2] & 0xe088) == 0x4008) {
+            (words[2] & 0xe088) == 0x4008 ||
+            ((words[2] & 0xe0d0) == 0x2000 &&
+             (words[2] & 15) != (first & 15))) {
             insn.op = PI32V2_UEXTRA_LD_PAR;
         } else if ((words[2] & 0xe088) == 0x6080 ||
                    (words[2] & 0xe088) == 0x4088) {

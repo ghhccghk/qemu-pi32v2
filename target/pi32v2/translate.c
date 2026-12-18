@@ -1975,6 +1975,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             src = tcg_temp_new_i32();
             tcg_gen_mov_i32(src, regs[insn.rs]);
             if (insn.op == PI32V2_UEXTRA_LD_PAR) {
+                TCGv_i32 addr = load.op == PI32V2_LD_W_SP ?
+                                gen_stack_address(load.imm) : gen_address(load);
                 MemOp op = MO_LEUL;
 
                 if (load.op == PI32V2_LD_BU) {
@@ -1982,7 +1984,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                 } else if (load.op == PI32V2_LD_HU) {
                     op = MO_LEUW;
                 }
-                tcg_gen_qemu_ld_i32(regs[load.rd], gen_address(load), 0, op);
+                tcg_gen_qemu_ld_i32(regs[load.rd], addr, 0, op);
             } else {
                 gen_load_post(load, MO_UB);
             }
