@@ -1654,7 +1654,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.extra = words[1] >> 12;
         break;
     case PI32V2_MOV_ST_W_PAR:
-        if ((words[1] & 0xff80) == 0x0500) {
+        if ((words[1] & 0xff80) == 0x0500 ||
+            (words[1] & 0xff80) == 0x0700) {
             unsigned move_dst = first & 15;
             unsigned move_src = (first >> 4) & 15;
             unsigned load_dst = words[1] & 7;
