@@ -349,6 +349,16 @@ static uint32_t modified_immediate(unsigned raw)
     return (byte >> rotation) | (byte << (32 - rotation));
 }
 
+/* Only independent register pairs have been verified for these forms. */
+static bool independent_post_access(unsigned dst, unsigned src, uint16_t mem)
+{
+    unsigned data = mem & 7;
+    unsigned base = (mem >> 4) & 7;
+
+    return data != base && dst != data && dst != base &&
+           src != data && src != base;
+}
+
 PI32V2Insn pi32v2_decode(const uint16_t *words)
 {
     uint16_t first = words[0];
@@ -1656,15 +1666,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_MOV_ST_W_PAR:
         if ((words[1] & 0xff80) == 0x0500 ||
             (words[1] & 0xff80) == 0x0700) {
-            unsigned move_dst = first & 15;
-            unsigned move_src = (first >> 4) & 15;
-            unsigned load_dst = words[1] & 7;
-            unsigned load_base = (words[1] >> 4) & 7;
-
-            /* Limit this form to independent operations. */
-            if (load_dst == load_base ||
-                move_dst == load_dst || move_dst == load_base ||
-                move_src == load_dst || move_src == load_base) {
+            if (!independent_post_access(first & 15, (first >> 4) & 15,
+                                         words[1])) {
                 insn.op = PI32V2_ILLEGAL;
                 break;
             }
@@ -2109,6 +2112,12 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
                    (words[2] & 0xe088) == 0x6008 ||
                    (words[2] & 0xff80) == 0x0700) {
             insn.op = PI32V2_ADD_S14_LD_PAR;
+        } else if ((words[2] & 0xff80) == 0x0780) {
+            if (!independent_post_access(first & 15, words[1] >> 12,
+                                         words[2])) {
+                insn.op = PI32V2_ILLEGAL;
+                break;
+            }
         } else if ((words[2] & 0xe088) != 0x6080 &&
                    (words[2] & 0xe088) != 0x6088 &&
                    (words[2] & 0xe088) != 0x4088 &&

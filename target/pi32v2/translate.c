@@ -1399,13 +1399,18 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_ADD_S14_ST_W_PAR: {
         PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.extra });
+        bool post = store.op == PI32V2_ST_B_POST;
         TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
-                        gen_stack_address(store.imm) : gen_address(store);
+                        gen_stack_address(store.imm) :
+                        post ? regs[store.rs] : gen_address(store);
 
         /* The store samples its address and data before ADD writes back. */
         tcg_gen_qemu_st_i32(regs[store.rd], addr, 0,
-                            store.op == PI32V2_ST_B ? MO_UB :
+                            (post || store.op == PI32V2_ST_B) ? MO_UB :
                             store.op == PI32V2_ST_H ? MO_LEUW : MO_LEUL);
+        if (post) {
+            tcg_gen_addi_i32(addr, addr, store.imm);
+        }
         gen_add(regs[insn.rd], regs[insn.rs], tcg_constant_i32(insn.imm));
         break;
     }
