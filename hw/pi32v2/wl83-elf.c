@@ -128,11 +128,13 @@ struct WL83ELFMachineState {
     uint64_t rtc_calendar[2];
     bool gpio_inputs_configured;
     bool gpio_sd0a_configured;
+    bool gpio_porte_configured;
     WL83GPIOInputs *gpio_inputs;
     WL83GPIOIIC gpio_iic;
     uint32_t gpio_porta;
     uint32_t gpio_portc;
     uint32_t gpio_portd;
+    uint32_t gpio_porte;
     uint32_t gpio_pd7_out;
     uint32_t gpio_sdc_iomc0;
     WL83HandoffRegister nsc_ns[2];
@@ -912,6 +914,9 @@ static void wl83_elf_init(MachineState *machine)
         wl83_gpio_sd0a_init(s->gpio_inputs, s->gpio_pd7_out, s->gpio_sdc_iomc0,
                            s->gpio_portd);
     }
+    if (s->gpio_porte_configured) {
+        wl83_gpio_porte_init(s->gpio_inputs, s->gpio_porte);
+    }
     if (s->nor_mapping.raw_size) {
         /* SDK writes use SPITZ; the no-decode window reads the same array. */
         memory_region_init_io(&s->nor_raw, OBJECT(s), &wl83_nor_raw_ops, s,
@@ -1145,6 +1150,35 @@ static void wl83_elf_set_gpio_inputs(Object *obj, const char *value,
     if (s->gpio_inputs) {
         wl83_gpio_inputs_set(s->gpio_inputs, porta, portc);
     }
+}
+
+static char *wl83_elf_get_gpio_porte(Object *obj, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    return s->gpio_porte_configured ? g_strdup_printf("0x%08x", s->gpio_porte)
+                                    : g_strdup("unset");
+}
+
+static void wl83_elf_set_gpio_porte(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+    uint64_t levels;
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure gpio-porte at startup");
+        return;
+    }
+    if (g_str_equal(value, "unset")) {
+        s->gpio_porte_configured = false;
+        return;
+    }
+    if (parse_uint_full(value, 0, &levels) || levels > UINT32_MAX) {
+        error_setg(errp, "gpio-porte must be a 32-bit input value or unset");
+        return;
+    }
+    s->gpio_porte = levels;
+    s->gpio_porte_configured = true;
 }
 
 static char *wl83_elf_get_gpio_sd0a(Object *obj, Error **errp)
@@ -1473,6 +1507,10 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
                                   wl83_elf_set_gpio_inputs);
     object_class_property_set_description(oc, "gpio-inputs",
         "External test levels for PORTA.IN and PORTC.IN (PORTA:PORTC or unset)");
+    object_class_property_add_str(oc, "gpio-porte", wl83_elf_get_gpio_porte,
+                                  wl83_elf_set_gpio_porte);
+    object_class_property_set_description(oc, "gpio-porte",
+        "External test levels for PORTE.IN (32-bit value or unset)");
     object_class_property_add_str(oc, "gpio-sd0a", wl83_elf_get_gpio_sd0a,
                                   wl83_elf_set_gpio_sd0a);
     object_class_property_set_description(oc, "gpio-sd0a",

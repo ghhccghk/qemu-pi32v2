@@ -34,7 +34,7 @@ typedef struct WL83GPIOInput {
 
 struct WL83GPIOInputs {
     WL83GPIOInput porta, portb, portc;
-    WL83GPIOInput portd;
+    WL83GPIOInput portd, porte;
     WL83GPIOIICBus iic;
     MemoryRegion pfi_iomem, iomc1_iomem, iomc3_iomem;
     MemoryRegion pd7_out_iomem, sdc_iomc_iomem;
@@ -87,6 +87,11 @@ static void wl83_gpio_input_init(WL83GPIOInput *input, hwaddr address,
     memory_region_init_io(&input->iomem, NULL, &wl83_gpio_input_ops, input,
                           name, sizeof(input->levels));
     memory_region_add_subregion(get_system_memory(), address, &input->iomem);
+}
+
+void wl83_gpio_porte_init(WL83GPIOInputs *s, uint32_t levels)
+{
+    wl83_gpio_input_init(&s->porte, 0x00fc7500, "wl83-porte.in", levels);
 }
 
 static uint64_t wl83_gpio_route_read(void *opaque, hwaddr addr, unsigned size)
