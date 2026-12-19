@@ -1444,9 +1444,10 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_RSUB_MODIMM:
         gen_add_sub(regs[insn.rd], tcg_constant_i32(insn.imm), regs[insn.rs], true);
         break;
-    case PI32V2_RSUB_MODIMM_MEM_SP_PAR: {
+    case PI32V2_RSUB_MODIMM_MEM_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
-        TCGv_i32 addr = gen_stack_address(mem.imm);
+        TCGv_i32 addr = mem.op == PI32V2_LD_W ? gen_address(mem) :
+                        gen_stack_address(mem.imm);
         TCGv_i32 value = NULL;
 
         if (mem.op == PI32V2_ST_W_SP) {

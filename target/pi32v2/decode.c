@@ -20,7 +20,7 @@ static const struct PI32V2Encoding {
     { 0xfff0, 0xe0e0, PI32V2_ADD_MODIMM, 4 },
     { 0xfff0, 0xf0e0, PI32V2_ADD_MODIMM_ST_W_PAR, 6 },
     { 0xfff0, 0xe0a0, PI32V2_RSUB_MODIMM, 4 },
-    { 0xfff0, 0xf0a0, PI32V2_RSUB_MODIMM_MEM_SP_PAR, 6 },
+    { 0xfff0, 0xf0a0, PI32V2_RSUB_MODIMM_MEM_PAR, 6 },
     { 0xfff0, 0xe0f0, PI32V2_SUB_MODIMM, 4 },
     { 0xffc0, 0xf100, PI32V2_ADD_S14_ST_W_PAR, 6 },
     { 0xff88, 0x1908, PI32V2_XOR_RR, 2 },
@@ -585,7 +585,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         } else if (selector == 0 && suffix == 0x4008 &&
                    (words[1] >> 12) != (words[2] & 7)) {
             insn.op = PI32V2_DIV_U_LD_BU_PAR;
-        } else if (selector != 0 || suffix != 0x6080) {
+        } else if (selector != 0 ||
+                   (suffix != 0x6080 && stack_suffix != 0x2080)) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
@@ -2154,10 +2155,11 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rs = words[1] >> 12;
         insn.imm = modified_immediate(words[1] & 0xfff);
         break;
-    case PI32V2_RSUB_MODIMM_MEM_SP_PAR: {
+    case PI32V2_RSUB_MODIMM_MEM_PAR: {
         unsigned suffix = words[2] & 0xe0d0;
 
-        if (suffix != 0x2000 && suffix != 0x2080) {
+        if (suffix != 0x2000 && suffix != 0x2080 &&
+            (words[2] & 0xe088) != 0x6000) {
             insn.op = PI32V2_ILLEGAL;
             break;
         }
@@ -2174,7 +2176,8 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             (words[2] & 0xe088) == 0x4008) {
             insn.op = PI32V2_OR_IMM_LD_BU_PAR;
         } else if (insn.op == PI32V2_OR_IMM_ST_PAR &&
-                   (words[2] & 0xe088) == 0x6000) {
+                   ((words[2] & 0xe088) == 0x6000 ||
+                    (words[2] & 0xe0d0) == 0x2000)) {
             insn.op = PI32V2_OR_IMM_LD_W_PAR;
         } else if (insn.op == PI32V2_MUL_IMM_ST_W_PAR &&
                    (words[2] & 0xe088) == 0x4008) {
