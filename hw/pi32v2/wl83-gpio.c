@@ -5,7 +5,9 @@
 #include "system/address-spaces.h"
 #include "system/memory.h"
 #include "system/reset.h"
+#include "wl83-core.h"
 #include "wl83-gpio.h"
+#include "trace/trace-hw_pi32v2.h"
 
 typedef struct WL83GPIOIICBus {
     bitbang_i2c_interface bitbang;
@@ -31,6 +33,9 @@ typedef struct WL83GPIOInput {
 #define WL83_ICH_IOMC1 0x00fc7030
 #define WL83_ICH_IOMC3 0x00fc7038
 #define WL83_GP_ICH0 0x00fc6c00
+#define WL83_WAKEUP_BASE 0x00fc7000
+#define WL83_WAKEUP_PA03 BIT(16)
+#define WL83_PA03 BIT(3)
 
 struct WL83GPIOInputs {
     WL83GPIOInput porta, portb, portc;
@@ -43,6 +48,10 @@ struct WL83GPIOInputs {
     uint32_t iomc1, iomc3;
     uint32_t pd7_out, sdc_iomc0;
     uint32_t pd7_out_initial, sdc_iomc0_initial;
+    MemoryRegion wakeup_iomem;
+    CPUState *exti_cpus[2];
+    uint32_t wakeup[2];
+    uint32_t exti_pending;
 };
 
 static uint64_t wl83_gpio_input_read(void *opaque, hwaddr addr, unsigned size)
@@ -217,12 +226,105 @@ static void wl83_gpio_capture_edge(WL83GPIOInputs *s, unsigned channel,
 
 void wl83_gpio_inputs_set(WL83GPIOInputs *s, uint32_t porta, uint32_t portc)
 {
+    if (s->exti_cpus[0]) {
+        porta = (porta & ~WL83_PA03) | (s->porta.levels & WL83_PA03);
+    }
     uint32_t changes = s->porta.levels ^ porta;
 
     s->porta.levels = porta;
     s->portc.levels = portc;
     wl83_gpio_capture_edge(s, extract32(s->iomc1, 25, 5), changes, s->timer5_cap);
     wl83_gpio_capture_edge(s, extract32(s->iomc3, 20, 5), changes, s->gpcnt_cap);
+}
+
+static void wl83_gpio_exti_pending(WL83GPIOInputs *s, uint32_t pending)
+{
+    s->exti_pending = pending;
+    for (unsigned i = 0; i < ARRAY_SIZE(s->exti_cpus); i++) {
+        if (s->exti_cpus[i]) {
+            wl83_core_set_exti_irq(s->exti_cpus[i], pending != 0);
+        }
+    }
+}
+
+static void wl83_gpio_pa03(void *opaque, int n, int level)
+{
+    WL83GPIOInputs *s = opaque;
+    bool high = s->porta.levels & WL83_PA03;
+    uint32_t porta = (s->porta.levels & ~WL83_PA03) |
+                    (level ? WL83_PA03 : 0);
+    uint32_t changes = porta ^ s->porta.levels;
+
+    s->porta.levels = porta;
+    wl83_gpio_capture_edge(s, extract32(s->iomc1, 25, 5), changes, s->timer5_cap);
+    wl83_gpio_capture_edge(s, extract32(s->iomc3, 20, 5), changes, s->gpcnt_cap);
+    if (changes) {
+        trace_wl83_pa03(level);
+    }
+    if (high && !level && s->pfi[0] == 4 &&
+        (s->wakeup[0] & s->wakeup[1] & WL83_WAKEUP_PA03)) {
+        wl83_gpio_exti_pending(s, WL83_WAKEUP_PA03);
+    } else if (level && s->exti_pending) {
+        wl83_gpio_exti_pending(s, 0);
+    }
+}
+
+static uint64_t wl83_wakeup_read(void *opaque, hwaddr addr, unsigned size)
+{
+    WL83GPIOInputs *s = opaque;
+
+    if (addr < 8) {
+        return s->wakeup[addr / 4];
+    }
+    return addr == 12 ? s->exti_pending : 0;
+}
+
+static void wl83_wakeup_write(void *opaque, hwaddr addr, uint64_t value,
+                              unsigned size)
+{
+    WL83GPIOInputs *s = opaque;
+
+    if (addr < 8) {
+        s->wakeup[addr / 4] = value;
+        wl83_gpio_exti_pending(s, s->exti_pending & s->wakeup[0]);
+    } else if (addr == 8) {
+        wl83_gpio_exti_pending(s, s->exti_pending & ~value);
+    }
+}
+
+static const MemoryRegionOps wl83_wakeup_ops = {
+    .read = wl83_wakeup_read,
+    .write = wl83_wakeup_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void wl83_gpio_exti_reset(void *opaque)
+{
+    WL83GPIOInputs *s = opaque;
+
+    memset(s->wakeup, 0, sizeof(s->wakeup));
+    wl83_gpio_exti_pending(s, 0);
+    s->porta.levels |= WL83_PA03;
+}
+
+qemu_irq wl83_gpio_preview_exti_init(WL83GPIOInputs *s, CPUState *cpu0,
+                                    CPUState *cpu1)
+{
+    s->exti_cpus[0] = cpu0;
+    s->exti_cpus[1] = cpu1;
+    if (!memory_region_size(&s->porta.iomem)) {
+        wl83_gpio_input_init(&s->porta, 0x00fc7100, "wl83-porta.in",
+                             s->porta.levels);
+    }
+    memory_region_init_io(&s->wakeup_iomem, NULL, &wl83_wakeup_ops, s,
+                          "wl83-wakeup-preview", 16);
+    memory_region_add_subregion(get_system_memory(), WL83_WAKEUP_BASE,
+                                &s->wakeup_iomem);
+    qemu_register_reset(wl83_gpio_exti_reset, s);
+    wl83_gpio_exti_reset(s);
+    return qemu_allocate_irq(wl83_gpio_pa03, s, 0);
 }
 
 static uint64_t wl83_gpio_read(void *opaque, hwaddr addr, unsigned size)

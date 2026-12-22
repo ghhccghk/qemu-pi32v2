@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "qemu/osdep.h"
+#include "qemu/bitmap.h"
 #include "qemu/host-utils.h"
 #include "qemu/log.h"
 #include "qemu/timer.h"
@@ -30,6 +31,7 @@
 #define WL83_IRQ_UART1 8
 #define WL83_IRQ_UART2 9
 #define WL83_IRQ_SPI1 11
+#define WL83_IRQ_EXTI 14
 #define WL83_IRQ_SARADC 15
 #define WL83_IRQ_GPCNT 16
 #define WL83_IRQ_PMU_SOFT 21
@@ -39,6 +41,7 @@
 #define WL83_IRQ_TIMER4 40
 #define WL83_IRQ_TIMER5 41
 #define WL83_IRQ_DCP 57
+#define WL83_IRQ_DMM 77
 #define WL83_IRQ_DMA2D 82
 #define WL83_IRQ_GPU 83
 #define WL83_IRQ_SOFT0 120
@@ -136,6 +139,7 @@ typedef struct WL83Core {
     uint32_t icfg[32];
     uint32_t l1p_control;
     uint8_t soft_pending;
+    DECLARE_BITMAP(preview_pending, 128);
     WL83ICache icache[2];
 } WL83Core;
 
@@ -383,6 +387,15 @@ static int wl83_pending_irq(void *opaque)
             priority = config >> 1;
         }
     }
+    for (unsigned irq = find_first_bit(s->preview_pending, 128);
+         irq < 128; irq = find_next_bit(s->preview_pending, 128, irq + 1)) {
+        unsigned config = extract32(s->icfg[irq / 8], (irq % 8) * 4, 4);
+
+        if ((config & 1) && (selected < 0 || (config >> 1) > priority)) {
+            selected = irq;
+            priority = config >> 1;
+        }
+    }
     return selected;
 }
 
@@ -400,6 +413,27 @@ static bool wl83_idle_wake_pending(void *opaque)
     WL83Core *s = opaque;
 
     return s->timer0_pending && s->wake_irq == WL83_IRQ_TIMER0;
+}
+
+static void wl83_core_set_preview_irq(CPUState *cpu, unsigned irq, bool level)
+{
+    WL83Core *s = PI32V2_CPU(cpu)->irq_opaque;
+
+    if (test_bit(irq, s->preview_pending) != level) {
+        change_bit(irq, s->preview_pending);
+        trace_wl83_preview_irq(cpu->cpu_index, irq, level);
+        wl83_irq_update(s);
+    }
+}
+
+void wl83_core_set_exti_irq(CPUState *cpu, bool level)
+{
+    wl83_core_set_preview_irq(cpu, WL83_IRQ_EXTI, level);
+}
+
+void wl83_core_set_dmm_irq(CPUState *cpu, bool level)
+{
+    wl83_core_set_preview_irq(cpu, WL83_IRQ_DMM, level);
 }
 
 void wl83_core_set_saradc_irq(CPUState *cpu, bool level)
@@ -1268,6 +1302,7 @@ static void wl83_core_reset(void *opaque)
     s->dma2d_pending = false;
     s->gpu_pending = false;
     s->wake_irq = 0;
+    bitmap_zero(s->preview_pending, 128);
     memset(s->icfg, 0, sizeof(s->icfg));
     s->soft_pending = 0;
     s->l1p_control = 0;

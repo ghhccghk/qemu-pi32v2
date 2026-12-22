@@ -393,7 +393,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
 {
     CPUArchState *env = cpu_env(cs);
     uint32_t start = db->pc_next;
-    uint16_t words[4] = { translator_lduw_end(env, db, start, MO_LE) };
+    uint16_t words[5] = { translator_lduw_end(env, db, start, MO_LE) };
     unsigned length = pi32v2_insn_length(words[0]);
     uint32_t next = start + length;
     unsigned remaining = db->tb->flags >> PI32V2_IF_ELSE_BITS;
@@ -895,18 +895,20 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_LSR_IMM_ST_B_PAR:
+    case PI32V2_LSR_IMM_LD_BU_PAR:
     case PI32V2_SHIFT_IMM_W_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ (uint16_t)insn.extra });
-        TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
+        TCGv_i32 addr = mem.op == PI32V2_ST_W_SP || mem.op == PI32V2_LD_W_SP ?
                         gen_stack_address(mem.imm) : gen_address(mem);
         TCGv_i32 loaded = NULL;
 
-        insn.op = insn.op == PI32V2_LSR_IMM_ST_B_PAR ?
-                  PI32V2_LSR : insn.extra >> 16;
+        insn.op = insn.op == PI32V2_SHIFT_IMM_W_PAR ? insn.extra >> 16 : PI32V2_LSR;
         /* Issue the memory access using the register state before writeback. */
-        if (mem.op == PI32V2_LD_W) {
+        if (mem.op == PI32V2_LD_W || mem.op == PI32V2_LD_W_SP ||
+            mem.op == PI32V2_LD_BU) {
             loaded = tcg_temp_new_i32();
-            tcg_gen_qemu_ld_i32(loaded, addr, 0, MO_LEUL);
+            tcg_gen_qemu_ld_i32(loaded, addr, 0,
+                                mem.op == PI32V2_LD_BU ? MO_UB : MO_LEUL);
         } else {
             tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
                                 mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
@@ -1147,6 +1149,16 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         MemOp size = store.op == PI32V2_ST_W_POST ? MO_LEUL : MO_UB;
 
         gen_rep_copy_post(insn, store, insn.extra >> 16, size);
+        break;
+    }
+    case PI32V2_REP_COPY_POST_LONG_BYTE: {
+        PI32V2Insn store = {
+            .rd = insn.rd,
+            .rs = (insn.extra >> 16) & 15,
+            .imm = (int16_t)insn.extra,
+        };
+
+        gen_rep_copy_post(insn, store, insn.extra >> 24, MO_UB);
         break;
     }
     case PI32V2_REP_ADD_ST_W: {
@@ -1576,6 +1588,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_DIV_S_LD_SP_PAR:
     case PI32V2_DIV_U_LD_W_PAR:
     case PI32V2_DIV_U_LD_BU_PAR:
+    case PI32V2_DIV_S_LD_BU_PAR:
     case PI32V2_DIV_U_ST_W_PAR:
     case PI32V2_DIV_S_MEM_W_PAR: {
         TCGv_i32 loaded = NULL;
@@ -1604,7 +1617,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_movcond_i32(TCG_COND_EQ, safe_divisor, divisor, zero,
                             tcg_constant_i32(1), divisor);
         if (insn.op == PI32V2_DIV_S_RRR || insn.op == PI32V2_DIV_S_LD_SP_PAR ||
-            insn.op == PI32V2_DIV_S_MEM_W_PAR) {
+            insn.op == PI32V2_DIV_S_MEM_W_PAR || insn.op == PI32V2_DIV_S_LD_BU_PAR) {
             TCGv_i64 dividend = tcg_temp_new_i64();
             TCGv_i64 divisor64 = tcg_temp_new_i64();
 
@@ -1661,6 +1674,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_XOR_RR_LD_W_PAR:
     case PI32V2_EXT_L_U_LD_PAR:
     case PI32V2_EXT_L_S_LD_W_SP_PAR:
+    case PI32V2_EXT_L_S_LD_HU_PAR:
     case PI32V2_EXT_B_U_LD_HU_PAR:
     case PI32V2_EXT_B_U_LD_BU_PAR:
     case PI32V2_EXT_B_U_LD_W_PAR:
@@ -1687,7 +1701,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             tcg_gen_xor_i32(extended, regs[insn.rd], regs[insn.rs]);
         } else if (insn.op == PI32V2_EXT_L_U_LD_PAR) {
             tcg_gen_ext16u_i32(extended, regs[insn.rs]);
-        } else if (insn.op == PI32V2_EXT_L_S_LD_W_SP_PAR) {
+        } else if (insn.op == PI32V2_EXT_L_S_LD_W_SP_PAR ||
+                   insn.op == PI32V2_EXT_L_S_LD_HU_PAR) {
             tcg_gen_ext16s_i32(extended, regs[insn.rs]);
         } else {
             tcg_gen_ext8u_i32(extended, regs[insn.rs]);
@@ -1709,6 +1724,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_mul_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         goto set_nz;
     case PI32V2_MUL_RRR_MEM_W_PAR:
+    case PI32V2_MUL_RRR_ST_B_PAR:
     case PI32V2_MUL_RRR_ST_W_SP_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.imm });
         TCGv_i32 loaded = NULL;
@@ -1723,7 +1739,8 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             TCGv_i32 addr = mem.op == PI32V2_ST_W_SP ?
                             gen_stack_address(mem.imm) : gen_address(mem);
 
-            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0, MO_LEUL);
+            tcg_gen_qemu_st_i32(regs[mem.rd], addr, 0,
+                                mem.op == PI32V2_ST_B ? MO_UB : MO_LEUL);
         }
         tcg_gen_mul_i32(regs[insn.rd], regs[insn.rs], regs[insn.extra]);
         if (loaded && mem.rd != insn.rd) {
@@ -1939,13 +1956,14 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     }
     case PI32V2_MUL_IMM_LD_BU_PAR:
     case PI32V2_MUL_IMM_LD_W_PAR:
+    case PI32V2_MUL_RR_LD_BU_PAR:
     case PI32V2_MUL_RR_MEM_W_PAR: {
         PI32V2Insn mem = pi32v2_decode((uint16_t[3]){ insn.extra });
         bool stack = mem.op == PI32V2_LD_W_SP || mem.op == PI32V2_ST_W_SP;
         TCGv_i32 addr = stack ? gen_stack_address(mem.imm) : gen_address(mem);
         TCGv_i32 product = tcg_temp_new_i32();
 
-        if (insn.op == PI32V2_MUL_RR_MEM_W_PAR) {
+        if (insn.op == PI32V2_MUL_RR_MEM_W_PAR || insn.op == PI32V2_MUL_RR_LD_BU_PAR) {
             tcg_gen_mul_i32(product, regs[insn.rd], regs[insn.rs]);
         } else {
             tcg_gen_muli_i32(product, regs[insn.rs], insn.imm);
@@ -1964,13 +1982,17 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_UEXTRA_LD_PAR:
     case PI32V2_UEXTRA_ST_W_SP_PAR:
     case PI32V2_UEXTRA_ST_PAR:
+    case PI32V2_SEXTRA_ST_W_SP_PAR:
     case PI32V2_SEXTRA: {
         unsigned field_width = insn.extra & 31;
         unsigned width = MIN(field_width, 32 - insn.imm);
         TCGv_i32 src = regs[insn.rs];
+        bool signed_extract = insn.op == PI32V2_SEXTRA ||
+                              insn.op == PI32V2_SEXTRA_ST_W_SP_PAR;
 
         if (insn.op == PI32V2_UEXTRA_ST_W_SP_PAR ||
-            insn.op == PI32V2_UEXTRA_ST_PAR) {
+            insn.op == PI32V2_UEXTRA_ST_PAR ||
+            insn.op == PI32V2_SEXTRA_ST_W_SP_PAR) {
             PI32V2Insn store = pi32v2_decode((uint16_t[3]) { insn.extra >> 16 });
             TCGv_i32 addr = store.op == PI32V2_ST_W_SP ?
                             gen_stack_address(store.imm) : gen_address(store);
@@ -1999,7 +2021,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
                 gen_load_post(load, MO_UB);
             }
         }
-        if (width && width == field_width && insn.op == PI32V2_SEXTRA) {
+        if (width && width == field_width && signed_extract) {
             tcg_gen_sextract_i32(regs[insn.rd], src, insn.imm, width);
         } else if (width) {
             tcg_gen_extract_i32(regs[insn.rd], src, insn.imm, width);
@@ -2043,15 +2065,24 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         tcg_gen_not_i32(regs[insn.rd], regs[insn.rs]);
         goto set_nz;
     case PI32V2_LOGIC_RRR:
-    case PI32V2_LOGIC_BIT_RRR: {
+    case PI32V2_LOGIC_BIT_RRR:
+    case PI32V2_AND_BIT_ST_W_SP_PAR: {
         TCGv_i32 rhs = regs[insn.extra];
+        unsigned selector = insn.imm;
 
-        if (insn.op == PI32V2_LOGIC_BIT_RRR) {
+        if (insn.op == PI32V2_AND_BIT_ST_W_SP_PAR) {
+            PI32V2Insn store = pi32v2_decode((uint16_t[3]){ insn.imm });
+
+            tcg_gen_qemu_st_i32(regs[store.rd], gen_stack_address(store.imm),
+                                0, MO_LEUL);
+            selector = 2;
+        }
+        if (insn.op != PI32V2_LOGIC_RRR) {
             rhs = tcg_temp_new_i32();
             tcg_gen_andi_i32(rhs, regs[insn.extra], 31);
             tcg_gen_shl_i32(rhs, tcg_constant_i32(1), rhs);
         }
-        gen_logic(regs[insn.rd], regs[insn.rs], rhs, insn.imm);
+        gen_logic(regs[insn.rd], regs[insn.rs], rhs, selector);
         goto set_nz;
     }
     set_nz:

@@ -24,6 +24,7 @@
 #include "wl83-core.h"
 #include "wl83-clock.h"
 #include "wl83-crc.h"
+#include "wl83-cst3240.h"
 #include "wl83-dcp.h"
 #include "wl83-dma2d.h"
 #include "wl83-dmm.h"
@@ -153,6 +154,11 @@ struct WL83ELFMachineState {
     bool dma2d_poll;
     bool gpu_clear;
     bool dmm_config;
+    bool dmm_display;
+    uint32_t dmm_width, dmm_height, dmm_refresh_hz;
+    bool touch_cst3240;
+    bool touch_swap_xy, touch_x_mirror, touch_y_mirror;
+    char *touch_script;
     bool sdram_protection_storage;
     bool spi1_flash;
     bool spi1_peer_no_cs;
@@ -663,8 +669,17 @@ static void wl83_elf_init(MachineState *machine)
     uint32_t nor_entry = 0;
     ssize_t size;
     qemu_irq spi1_cs = NULL;
+    qemu_irq scanout = NULL;
     DeviceState *iic;
 
+    if (s->touch_cst3240 && !s->dmm_display) {
+        error_report("wl83-elf: touch-panel=cst3240 requires dmm-display=on");
+        exit(EXIT_FAILURE);
+    }
+    if (s->touch_script && !s->touch_cst3240) {
+        error_report("wl83-elf: touch-script requires touch-panel=cst3240");
+        exit(EXIT_FAILURE);
+    }
     if (s->boot_nor && (path || s->xip_entry)) {
         error_report("wl83-elf: boot-nor conflicts with -kernel and xip-entry");
         exit(EXIT_FAILURE);
@@ -860,9 +875,6 @@ static void wl83_elf_init(MachineState *machine)
                       wl83_elf_regions[WL83_RAM0].size,
                       WL83_SDRAM_DMA_BASE, machine->ram_size);
     }
-    if (s->dmm_config) {
-        wl83_dmm_init();
-    }
     if (s->sdram_protection_storage) {
         wl83_sdram_protection_storage_init();
     }
@@ -910,6 +922,19 @@ static void wl83_elf_init(MachineState *machine)
                                           iic, s->gpio_iic);
     wl83_gpio_init(s->gpio_inputs, wl83_spitz_init(&s->nor_flash), spi1_cs,
                    s->spi1_peer ? 0 : 1, s->spi2_peer != NULL);
+    if (s->touch_cst3240) {
+        qemu_irq pa03 = wl83_gpio_preview_exti_init(s->gpio_inputs, boot->cpu,
+                                                    s->secondary);
+
+        scanout = wl83_cst3240_init(iic, pa03, s->dmm_width, s->dmm_height,
+                                   s->touch_swap_xy, s->touch_x_mirror,
+                                   s->touch_y_mirror, s->touch_script);
+    }
+    if (s->dmm_config || s->dmm_display) {
+        wl83_dmm_init(boot->cpu, s->secondary, WL83_SDRAM_DMA_BASE,
+                      machine->ram_size, s->dmm_display, s->dmm_width,
+                      s->dmm_height, s->dmm_refresh_hz, scanout);
+    }
     if (s->gpio_sd0a_configured) {
         wl83_gpio_sd0a_init(s->gpio_inputs, s->gpio_pd7_out, s->gpio_sdc_iomc0,
                            s->gpio_portd);
@@ -1333,12 +1358,170 @@ static void wl83_elf_set_gpu_clear(Object *obj, bool value, Error **errp)
 
 static bool wl83_elf_get_dmm_config(Object *obj, Error **errp)
 {
-    return WL83_ELF_MACHINE(obj)->dmm_config;
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    return s->dmm_config || s->dmm_display;
 }
 
 static void wl83_elf_set_dmm_config(Object *obj, bool value, Error **errp)
 {
     WL83_ELF_MACHINE(obj)->dmm_config = value;
+}
+
+typedef struct WL83PreviewOption {
+    size_t offset;
+    unsigned max;
+} WL83PreviewOption;
+
+static void wl83_preview_get_number(Object *obj, Visitor *v, const char *name,
+                                    void *opaque, Error **errp)
+{
+    WL83PreviewOption *option = opaque;
+    uint32_t value = *(uint32_t *)((uint8_t *)obj + option->offset);
+
+    visit_type_uint32(v, name, &value, errp);
+}
+
+static void wl83_preview_set_number(Object *obj, Visitor *v, const char *name,
+                                    void *opaque, Error **errp)
+{
+    WL83PreviewOption *option = opaque;
+    uint32_t value;
+
+    if (WL83_ELF_MACHINE(obj)->gpio_inputs) {
+        error_setg(errp, "configure %s at startup", name);
+        return;
+    }
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (!value || value > option->max) {
+        error_setg(errp, "%s must be between 1 and %u", name, option->max);
+        return;
+    }
+    *(uint32_t *)((uint8_t *)obj + option->offset) = value;
+}
+
+static void wl83_preview_get_bool(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    bool value = *(bool *)((uint8_t *)obj + GPOINTER_TO_SIZE(opaque));
+
+    visit_type_bool(v, name, &value, errp);
+}
+
+static void wl83_preview_set_bool(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    bool *value = (bool *)((uint8_t *)obj + GPOINTER_TO_SIZE(opaque));
+
+    if (WL83_ELF_MACHINE(obj)->gpio_inputs) {
+        error_setg(errp, "configure %s at startup", name);
+        return;
+    }
+    visit_type_bool(v, name, value, errp);
+}
+
+static char *wl83_elf_get_dmm_format(Object *obj, Error **errp)
+{
+    return g_strdup("rgb565");
+}
+
+static void wl83_elf_set_dmm_format(Object *obj, const char *value, Error **errp)
+{
+    if (!g_str_equal(value, "rgb565")) {
+        error_setg(errp, "unsupported dmm-format '%s', expected rgb565", value);
+    }
+}
+
+static char *wl83_elf_get_touch_panel(Object *obj, Error **errp)
+{
+    return g_strdup(WL83_ELF_MACHINE(obj)->touch_cst3240 ? "cst3240" : "none");
+}
+
+static void wl83_elf_set_touch_panel(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure touch-panel at startup");
+    } else if (g_str_equal(value, "none") || g_str_equal(value, "cst3240")) {
+        s->touch_cst3240 = g_str_equal(value, "cst3240");
+    } else {
+        error_setg(errp, "touch-panel must be none or cst3240");
+    }
+}
+
+static char *wl83_elf_get_touch_script(Object *obj, Error **errp)
+{
+    return g_strdup(WL83_ELF_MACHINE(obj)->touch_script ?: "");
+}
+
+static void wl83_elf_set_touch_script(Object *obj, const char *value, Error **errp)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    if (s->gpio_inputs) {
+        error_setg(errp, "configure touch-script at startup");
+        return;
+    }
+    g_free(s->touch_script);
+    s->touch_script = *value ? g_strdup(value) : NULL;
+}
+
+static void wl83_preview_properties(ObjectClass *oc)
+{
+    static const struct {
+        const char *name, *desc;
+        size_t offset;
+    } flags[] = {
+        { "dmm-display", "Enable the synthetic AC792N scanout preview",
+          offsetof(WL83ELFMachineState, dmm_display) },
+        { "swap-x-y", "Swap CST3240 report axes after mirroring",
+          offsetof(WL83ELFMachineState, touch_swap_xy) },
+        { "x-mirror", "Mirror the CST3240 display X coordinate",
+          offsetof(WL83ELFMachineState, touch_x_mirror) },
+        { "y-mirror", "Mirror the CST3240 display Y coordinate",
+          offsetof(WL83ELFMachineState, touch_y_mirror) },
+    };
+    static struct {
+        const char *name, *desc;
+        WL83PreviewOption option;
+    } numbers[] = {
+        { "dmm-width", "Preview scanout width in pixels",
+          { offsetof(WL83ELFMachineState, dmm_width), WL83_DMM_MAX_DIMENSION } },
+        { "dmm-height", "Preview scanout height in pixels",
+          { offsetof(WL83ELFMachineState, dmm_height), WL83_DMM_MAX_DIMENSION } },
+        { "dmm-refresh-hz", "Synthetic preview frame rate",
+          { offsetof(WL83ELFMachineState, dmm_refresh_hz), 1000 } },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(flags); i++) {
+        object_class_property_add(oc, flags[i].name, "bool", &bool_type_info,
+                                  wl83_preview_get_bool, wl83_preview_set_bool,
+                                  NULL, GSIZE_TO_POINTER(flags[i].offset));
+        object_class_property_set_description(oc, flags[i].name, flags[i].desc);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(numbers); i++) {
+        object_class_property_add(oc, numbers[i].name, "uint32", &uint32_type_info,
+                                  wl83_preview_get_number,
+                                  wl83_preview_set_number, NULL,
+                                  &numbers[i].option);
+        object_class_property_set_description(oc, numbers[i].name,
+                                              numbers[i].desc);
+    }
+    object_class_property_add_str(oc, "dmm-format", wl83_elf_get_dmm_format,
+                                  wl83_elf_set_dmm_format);
+    object_class_property_set_description(oc, "dmm-format",
+                                          "Preview pixel format (rgb565)");
+    object_class_property_add_str(oc, "touch-panel", wl83_elf_get_touch_panel,
+                                  wl83_elf_set_touch_panel);
+    object_class_property_set_description(oc, "touch-panel",
+                                          "Preview touch panel (none or cst3240)");
+    object_class_property_add_str(oc, "touch-script", wl83_elf_get_touch_script,
+                                  wl83_elf_set_touch_script);
+    object_class_property_set_description(oc, "touch-script",
+                                          "JSON file of preview touch events");
 }
 
 static bool wl83_elf_get_gpcnt_capture(Object *obj, Error **errp)
@@ -1481,6 +1664,7 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
     mc->no_floppy = true;
     mc->no_cdrom = true;
     mc->no_parallel = true;
+    wl83_preview_properties(oc);
     object_class_property_add_str(oc, "mclr", wl83_elf_get_mclr,
                                   wl83_elf_set_mclr);
     object_class_property_set_description(oc, "mclr",
@@ -1598,10 +1782,26 @@ static void wl83_elf_class_init(ObjectClass *oc, const void *data)
         "Virtual CAN bus connected to the WL83 CAN controller");
 }
 
+static void wl83_elf_instance_init(Object *obj)
+{
+    WL83ELFMachineState *s = WL83_ELF_MACHINE(obj);
+
+    s->dmm_width = WL83_DMM_DEFAULT_WIDTH;
+    s->dmm_height = WL83_DMM_DEFAULT_HEIGHT;
+    s->dmm_refresh_hz = WL83_DMM_DEFAULT_HZ;
+}
+
+static void wl83_elf_instance_finalize(Object *obj)
+{
+    g_free(WL83_ELF_MACHINE(obj)->touch_script);
+}
+
 static const TypeInfo wl83_elf_machine_type = {
     .name = TYPE_WL83_ELF_MACHINE,
     .parent = TYPE_MACHINE,
     .instance_size = sizeof(WL83ELFMachineState),
+    .instance_init = wl83_elf_instance_init,
+    .instance_finalize = wl83_elf_instance_finalize,
     .instance_finalize = wl83_elf_finalize,
     .class_init = wl83_elf_class_init,
 };

@@ -16,5 +16,7 @@ void wl83_core_set_ledc_irq(CPUState *cpu, bool level);
 void wl83_core_set_dcp_irq(CPUState *cpu, bool level);
 void wl83_core_set_dma2d_irq(CPUState *cpu, bool level);
 void wl83_core_set_gpu_irq(CPUState *cpu, bool level);
+void wl83_core_set_exti_irq(CPUState *cpu, bool level);
+void wl83_core_set_dmm_irq(CPUState *cpu, bool level);
 
 #endif
