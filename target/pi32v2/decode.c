@@ -105,6 +105,7 @@ static const struct PI32V2Encoding {
     { 0xffff, 0xff4b, PI32V2_BLTS_RR, 6 },
     { 0xffff, 0xff4c, PI32V2_BGTS_RR, 6 },
     { 0xffff, 0xff4d, PI32V2_BLES_RR, 6 },
+    { 0xffff, 0xff28, PI32V2_BGT_MODIMM, 6 },
     { 0xffff, 0xff29, PI32V2_BLE_MODIMM, 6 },
     { 0xffff, 0xff2a, PI32V2_BGES_MODIMM, 6 },
     { 0xffff, 0xff2b, PI32V2_BLTS_MODIMM, 6 },
@@ -703,6 +704,9 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
             insn.op = sub ? PI32V2_SUB_RRR_ST_W_PAR : PI32V2_ADD_RRR_ST_W_PAR;
         } else if (sub && suffix == 0x4088) {
             insn.op = PI32V2_SUB_RRR_ST_B_PAR;
+        } else if (!sub && suffix == 0x4008 &&
+                   (words[2] & 7) != (words[1] >> 12)) {
+            insn.op = PI32V2_ADD_RRR_LD_BU_PAR;
         } else if (!sub && suffix == 0x6088) {
             insn.op = PI32V2_ADD_RRR_ST_H_PAR;
         } else if (!sub && (words[2] & 0xff80) == 0x0700) {
@@ -918,6 +922,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
         insn.rs = (words[1] >> 4) & 15;
         insn.extra = (words[1] >> 8) & 15;
         break;
+    case PI32V2_BGT_MODIMM:
     case PI32V2_BLE_MODIMM:
     case PI32V2_BEQ_MODIMM:
     case PI32V2_BNE_MODIMM:
@@ -2084,13 +2089,14 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_LD_HS:
     case PI32V2_ST_H:
     case PI32V2_LD_HU_PRE:
+    case PI32V2_ST_H_PRE:
         if (encoding->length == 4) {
             if (words[1] & 1) {
                 if (insn.op == PI32V2_LD_HU_PRE) {
-                    insn.op = PI32V2_ILLEGAL;
-                    break;
+                    insn.op = PI32V2_ST_H_PRE;
+                } else {
+                    insn.op = insn.op == PI32V2_LD_HS ? PI32V2_ST_H_HI : PI32V2_ST_H;
                 }
-                insn.op = insn.op == PI32V2_LD_HS ? PI32V2_ST_H_HI : PI32V2_ST_H;
             }
             insn.rd = words[1] >> 12;
             insn.rs = (words[1] >> 4) & 15;
@@ -2374,6 +2380,7 @@ PI32V2Insn pi32v2_decode(const uint16_t *words)
     case PI32V2_AND_IMM_LD_BU_PAR:
     case PI32V2_AND_IMM_LD_HU_PAR:
     case PI32V2_ADD_RR_LD_BU_PAR:
+    case PI32V2_ADD_RRR_LD_BU_PAR:
     case PI32V2_ADD_RRR_LD_BU_POST_PAR:
     case PI32V2_ADD_RRR_ST_B_PAR:
     case PI32V2_ADD_RRR_ST_H_PAR:

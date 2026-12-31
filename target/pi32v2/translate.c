@@ -1214,10 +1214,12 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_LD_W_PRE:
     case PI32V2_LD_HU_PRE:
     case PI32V2_ST_W_PRE:
+    case PI32V2_ST_H_PRE:
     case PI32V2_ST_B_PRE:
     case PI32V2_LD_W_PRE_REG:
     case PI32V2_ST_W_PRE_REG: {
         TCGv_i32 addr = tcg_temp_new_i32();
+        MemOp op = MO_LEUL;
 
         if (insn.op == PI32V2_LD_W_PRE_REG || insn.op == PI32V2_ST_W_PRE_REG) {
             tcg_gen_add_i32(addr, regs[insn.rs], regs[insn.extra]);
@@ -1226,13 +1228,15 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         }
         if (insn.op == PI32V2_LD_W_PRE_REG || insn.op == PI32V2_LD_W_PRE ||
             insn.op == PI32V2_LD_HU_PRE) {
-            MemOp op = insn.op == PI32V2_LD_HU_PRE ? MO_LEUW : MO_LEUL;
-
-            gen_load_pre(insn, addr, op);
+            gen_load_pre(insn, addr, insn.op == PI32V2_LD_HU_PRE ? MO_LEUW : MO_LEUL);
             break;
         }
-        tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0,
-                           insn.op == PI32V2_ST_B_PRE ? MO_UB : MO_LEUL);
+        if (insn.op == PI32V2_ST_H_PRE) {
+            op = MO_LEUW;
+        } else if (insn.op == PI32V2_ST_B_PRE) {
+            op = MO_UB;
+        }
+        tcg_gen_qemu_st_i32(regs[insn.rd], addr, 0, op);
         tcg_gen_mov_i32(regs[insn.rs], addr);
         break;
     }
@@ -1501,6 +1505,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
         break;
     }
     case PI32V2_ADD_RRR_LD_W_PAR:
+    case PI32V2_ADD_RRR_LD_BU_PAR:
     case PI32V2_SUB_RRR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_W_PAR:
     case PI32V2_ADD_RR_LD_BU_PAR:
@@ -2175,6 +2180,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
     case PI32V2_BGE_S10:
     case PI32V2_BGE_S12:
     case PI32V2_BLT_S10:
+    case PI32V2_BGT_MODIMM:
     case PI32V2_BLE_MODIMM:
     case PI32V2_BEQ_MODIMM:
     case PI32V2_BNE_MODIMM:
@@ -2209,6 +2215,7 @@ static void pi32v2_tr_insn(DisasContextBase *db, CPUState *cs)
             break;
         case PI32V2_BGT_U10:
         case PI32V2_BGT_U12:
+        case PI32V2_BGT_MODIMM:
             cond = TCG_COND_GTU;
             break;
         case PI32V2_BLT_U10:
